@@ -1,6 +1,14 @@
 name: Validate SpotiFLAC downloader integration
 
 on:
+  push:
+    branches: [feat/spotiflac-downloader-integration]
+    paths:
+      - '.gitmodules'
+      - 'vendor/spotiflac-engine'
+      - 'scripts/build-downloader-engine.sh'
+      - 'tweak/**'
+      - '.github/workflows/downloader-engine.yml'
   pull_request:
     branches: [main]
     paths:
