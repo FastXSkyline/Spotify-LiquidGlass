@@ -3,7 +3,12 @@
 
 @interface SGDownloaderPageFactory : NSObject
 + (UIViewController *)makePage;
++ (UIViewController *)makeLibraryPage;
 @end
+
+FOUNDATION_EXPORT BOOL SGDownloaderIsDownloadsTabURI(NSString * _Nullable uri);
+FOUNDATION_EXPORT UIViewController *SGDownloaderMakeTabPage(void);
+FOUNDATION_EXPORT void SGDownloaderOpenDownloadsTabFromView(UIView *source);
 
 @interface SGDownloaderBridge : NSObject
 + (instancetype)shared;
