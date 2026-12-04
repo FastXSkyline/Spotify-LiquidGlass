@@ -27,6 +27,10 @@ jobs:
     name: Windows self-hosted Rust check
     runs-on: [self-hosted, windows, x64]
     steps:
+      - name: Enable Git long paths on Windows
+        shell: pwsh
+        run: git config --global core.longpaths true
+
       - uses: actions/checkout@v5
         with:
           submodules: recursive
