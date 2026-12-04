@@ -1,0 +1,590 @@
+import Foundation
+import Security
+import UIKit
+import SpotiFLACBackend
+
+private let SGDownloaderChanged = Notification.Name("com.vitrine.downloader.changed")
+
+@objc(SGDownloaderBridge)
+public final class SGDownloaderBridge: NSObject {
+    private static let instance = SGDownloaderBridge()
+    @objc(shared) public static func shared() -> SGDownloaderBridge { instance }
+
+    private let engineQueue = DispatchQueue(label: "com.vitrine.downloader.engine", qos: .userInitiated)
+    private let downloadQueue = DispatchQueue(label: "com.vitrine.downloader.downloads", qos: .utility)
+    private let lock = NSLock()
+    private var manager: ExtensionManager?
+    private var repository: ExtensionRepository?
+    private var downloadState: DownloadState?
+    private var sourceDir = ""
+    private var downloadDir = ""
+    private var recent: [[String: String]] = []
+
+    private func error(_ message: String, code: Int = 1) -> NSError {
+        NSError(domain: "VitrineDownloader", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    private func locations() throws -> (sources: URL, data: URL, cache: URL, downloads: URL) {
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let documents = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let root = support.appendingPathComponent("Vitrine/Downloader", isDirectory: true)
+        let sources = root.appendingPathComponent("Extensions", isDirectory: true)
+        let data = root.appendingPathComponent("Data", isDirectory: true)
+        let cache = root.appendingPathComponent("RegistryCache", isDirectory: true)
+        let downloads = documents.appendingPathComponent("Vitrine Downloads", isDirectory: true)
+        for url in [root, sources, data, cache, downloads] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: nil)
+        }
+        return (sources, data, cache, downloads)
+    }
+
+    private func masterKey() throws -> String {
+        let service = (Bundle.main.bundleIdentifier ?? "com.spotify.client") + ".vitrine.downloader"
+        let account = "extension-runtime-master-key"
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var found: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &found)
+        if status == errSecSuccess, let data = found as? Data, data.count == 32 {
+            return data.base64EncodedString()
+        }
+        guard status == errSecItemNotFound else {
+            throw error("Cannot read the extension key from Keychain.", code: Int(status))
+        }
+        var bytes = Data(count: 32)
+        let randomStatus = bytes.withUnsafeMutableBytes {
+            SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!)
+        }
+        guard randomStatus == errSecSuccess else { throw error("Cannot generate the extension key.", code: Int(randomStatus)) }
+        let add: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: bytes
+        ]
+        let addStatus = SecItemAdd(add as CFDictionary, nil)
+        guard addStatus == errSecSuccess || addStatus == errSecDuplicateItem else {
+            throw error("Cannot save the extension key to Keychain.", code: Int(addStatus))
+        }
+        return bytes.base64EncodedString()
+    }
+
+    private func start() throws {
+        if manager != nil { return }
+        let dirs = try locations()
+        let nativeManager = try ExtensionManager(
+            sourceDirectory: dirs.sources.path,
+            dataDirectory: dirs.data.path,
+            masterKey: try masterKey(),
+            appVersion: "Vitrine-Downloader/1",
+            timeoutMs: 30_000
+        )
+        let env = nativeManager.environment()
+        try env.setAllowedDownloadDirectories(directories: [dirs.downloads.path])
+        let nativeRepository = try ExtensionRepository(manager: nativeManager, cacheDirectory: dirs.cache.path)
+        let savedURL = UserDefaults.standard.string(forKey: "vitrine.downloader.repository") ?? ""
+        let currentURL = (try? nativeRepository.registryUrl()) ?? ""
+        if currentURL.isEmpty && !savedURL.isEmpty {
+            try nativeRepository.setRegistryUrl(url: savedURL)
+        }
+        _ = try nativeManager.loadAll()
+        manager = nativeManager
+        repository = nativeRepository
+        sourceDir = dirs.sources.path
+        downloadDir = dirs.downloads.path
+        lock.lock()
+        downloadState = env.downloadState()
+        lock.unlock()
+    }
+
+    private func update(_ id: String, _ title: String, _ state: String, _ detail: String) {
+        lock.lock()
+        recent.removeAll { $0["id"] == id }
+        recent.insert(["id": id, "title": title, "state": state, "detail": detail], at: 0)
+        if recent.count > 40 { recent.removeLast(recent.count - 40) }
+        lock.unlock()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: SGDownloaderChanged, object: self)
+        }
+    }
+
+    private func spotifyTrackID(_ raw: String) -> String? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix("spotify:track:") { return String(value.dropFirst("spotify:track:".count)) }
+        if let url = URL(string: value), url.host?.lowercased() == "open.spotify.com" {
+            let parts = url.pathComponents.filter { $0 != "/" }
+            if parts.count >= 2 && parts[0] == "track" { return parts[1] }
+        }
+        if value.count == 22 && value.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) }) {
+            return value
+        }
+        return nil
+    }
+
+    private func enqueue(_ track: [String: Any], manager: ExtensionManager) {
+        let rawID = (track["spotify_id"] as? String) ?? (track["spotify_uri"] as? String) ?? (track["id"] as? String) ?? ""
+        guard let spotifyID = spotifyTrackID(rawID) else {
+            update(UUID().uuidString, (track["name"] as? String) ?? "Track", "Failed", "The URL handler did not return a Spotify track ID.")
+            return
+        }
+        let title = (track["name"] as? String) ?? (track["track_name"] as? String) ?? "Unknown track"
+        let artist: String
+        if let value = track["artists"] as? String { artist = value }
+        else if let values = track["artists"] as? [[String: Any]] {
+            artist = values.compactMap { $0["name"] as? String }.joined(separator: ", ")
+        } else { artist = (track["artist_name"] as? String) ?? "" }
+        let album = (track["album_name"] as? String) ?? ""
+        let cover = (track["cover_url"] as? String) ?? ""
+        let duration = (track["duration_ms"] as? NSNumber)?.int64Value ?? 0
+        let itemID = UUID().uuidString
+        update(itemID, title, "Queued", "Waiting for an available extension…")
+        downloadQueue.async {
+            self.update(itemID, title, "Downloading", "Resolving an installed provider…")
+            let request: [String: Any] = [
+                "spotify_id": spotifyID, "track_name": title, "artist_name": artist,
+                "album_name": album, "cover_url": cover, "duration_ms": duration,
+                "output_dir": self.downloadDir, "item_id": itemID,
+                "quality": "flac_best_available", "embed_metadata": true,
+                "use_extensions": true, "use_fallback": true, "network_concurrency_limit": 2
+            ]
+            do {
+                let data = try JSONSerialization.data(withJSONObject: request, options: [.sortedKeys])
+                let raw = try manager.downloadByStrategy(requestJson: String(data: data, encoding: .utf8) ?? "{}")
+                let resultData = raw.data(using: .utf8) ?? Data()
+                let result = (try? JSONSerialization.jsonObject(with: resultData)) as? [String: Any]
+                let ok = result?["success"] as? Bool ?? false
+                let detail = (result?["file_path"] as? String) ?? (result?["path"] as? String)
+                    ?? (result?["message"] as? String) ?? (result?["error"] as? String) ?? raw
+                self.update(itemID, title, ok ? "Completed" : "Failed", detail)
+            } catch {
+                self.update(itemID, title, "Failed", error.localizedDescription)
+            }
+        }
+    }
+
+    @objc(queueTrackWithURI:title:artist:album:durationMs:)
+    public func queueTrack(uri: String, title: String, artist: String, album: String, durationMs: Int64) {
+        engineQueue.async {
+            do {
+                try self.start()
+                guard let manager = self.manager, let id = self.spotifyTrackID(uri) else {
+                    self.update(UUID().uuidString, title, "Failed", "No Spotify track is currently playing.")
+                    return
+                }
+                self.enqueue(["spotify_id": id, "name": title, "artists": artist, "album_name": album, "duration_ms": durationMs], manager: manager)
+            } catch {
+                self.update(UUID().uuidString, title, "Failed", error.localizedDescription)
+            }
+        }
+    }
+
+    func downloadURL(_ url: String, completion: @escaping (String?) -> Void) {
+        engineQueue.async {
+            do {
+                try self.start()
+                guard let manager = self.manager else { throw self.error("Downloader is unavailable.") }
+                let raw = try manager.handleUrlJson(url: url)
+                guard let data = raw.data(using: .utf8),
+                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw self.error("The link extension returned invalid metadata.")
+                }
+                let tracks: [[String: Any]]
+                if let track = json["track"] as? [String: Any] { tracks = [track] }
+                else if let list = json["tracks"] as? [[String: Any]] { tracks = list }
+                else if let artist = json["artist"] as? [String: Any], let list = artist["top_tracks"] as? [[String: Any]] { tracks = list }
+                else { tracks = [] }
+                guard !tracks.isEmpty else { throw self.error("The link handler returned no tracks.") }
+                tracks.forEach { self.enqueue($0, manager: manager) }
+                DispatchQueue.main.async { completion(nil) }
+            } catch { DispatchQueue.main.async { completion(error.localizedDescription) } }
+        }
+    }
+
+    func connectRepository(_ url: String, completion: @escaping (String?, String?) -> Void) {
+        engineQueue.async {
+            do {
+                try self.start()
+                guard let repository = self.repository else { throw self.error("Repository manager is unavailable.") }
+                try repository.setRegistryUrl(url: url)
+                let list = try repository.extensions(forceRefresh: true)
+                UserDefaults.standard.set(url, forKey: "vitrine.downloader.repository")
+                DispatchQueue.main.async { completion(list, nil) }
+            } catch { DispatchQueue.main.async { completion(nil, error.localizedDescription) } }
+        }
+    }
+
+    func refreshExtensions(completion: @escaping (String?, String?, String?) -> Void) {
+        engineQueue.async {
+            do {
+                try self.start()
+                guard let manager = self.manager, let repository = self.repository else { throw self.error("Extension manager is unavailable.") }
+                let installed = try manager.installed()
+                let url = (try? repository.registryUrl()) ?? ""
+                let catalog = url.isEmpty ? "[]" : try repository.extensions(forceRefresh: false)
+                DispatchQueue.main.async { completion(installed, catalog, nil) }
+            } catch { DispatchQueue.main.async { completion(nil, nil, error.localizedDescription) } }
+        }
+    }
+
+    func installExtension(_ id: String, completion: @escaping (String?) -> Void) {
+        engineQueue.async {
+            do {
+                try self.start()
+                guard let manager = self.manager, let repository = self.repository else { throw self.error("Extension manager is unavailable.") }
+                let package = try repository.download(extensionId: id, destinationDirectory: self.sourceDir)
+                _ = try manager.install(packagePath: package)
+                _ = try manager.loadAll()
+                DispatchQueue.main.async { completion(nil) }
+            } catch { DispatchQueue.main.async { completion(error.localizedDescription) } }
+        }
+    }
+
+    func setExtensionEnabled(_ id: String, enabled: Bool, completion: @escaping (String?) -> Void) {
+        engineQueue.async {
+            do {
+                try self.start()
+                guard let manager = self.manager else { throw self.error("Extension manager is unavailable.") }
+                try manager.setEnabled(extensionId: id, enabled: enabled)
+                _ = try manager.loadAll()
+                DispatchQueue.main.async { completion(nil) }
+            } catch { DispatchQueue.main.async { completion(error.localizedDescription) } }
+        }
+    }
+
+    func removeExtension(_ id: String, completion: @escaping (String?) -> Void) {
+        engineQueue.async {
+            do {
+                try self.start()
+                guard let manager = self.manager else { throw self.error("Extension manager is unavailable.") }
+                try manager.remove(extensionId: id)
+                DispatchQueue.main.async { completion(nil) }
+            } catch { DispatchQueue.main.async { completion(error.localizedDescription) } }
+        }
+    }
+
+    func installedSnapshot() -> [[String: String]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recent
+    }
+
+    func progressJSON() -> String {
+        lock.lock()
+        let state = downloadState
+        lock.unlock()
+        return (try? state?.allProgress()) ?? "{\"items\":{}}"
+    }
+
+    func savedRepositoryURL() -> String {
+        UserDefaults.standard.string(forKey: "vitrine.downloader.repository") ?? ""
+    }
+}
+
+@objc(SGDownloaderPageFactory)
+public final class SGDownloaderPageFactory: NSObject {
+    @objc(makePage) public static func makePage() -> UIViewController { SGDownloaderSettingsController() }
+}
+
+private final class SGDownloaderSettingsController: UIViewController, UITextFieldDelegate {
+    private let bridge = SGDownloaderBridge.shared()
+    private let scroll = UIScrollView()
+    private let stack = UIStackView()
+    private let link = UITextField()
+    private let repo = UITextField()
+    private let installed = UIStackView()
+    private let catalog = UIStackView()
+    private let activity = UIStackView()
+    private let status = UILabel()
+    private var observer: NSObjectProtocol?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Downloads"
+        view.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.055, alpha: 1) : .systemGroupedBackground }
+        build()
+        repo.text = bridge.savedRepositoryURL()
+        observer = NotificationCenter.default.addObserver(forName: SGDownloaderChanged, object: bridge, queue: .main) { [weak self] _ in self?.refreshActivity() }
+        refresh()
+        refreshActivity()
+    }
+
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+
+    private func build() {
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.spacing = 16
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        scroll.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+        stack.addArrangedSubview(card("Download from Spotify", "Paste a song, album or playlist URL. A link-handler extension resolves it into tracks.") { [weak self] body in
+            guard let self else { return }
+            self.style(self.link, "https://open.spotify.com/playlist/…")
+            body.addArrangedSubview(self.link)
+            body.addArrangedSubview(self.button("Resolve and download", "arrow.down.circle.fill") { [weak self] in self?.downloadLink() })
+        })
+        stack.addArrangedSubview(card("Extension repository", "Connect a GitHub repository or direct registry URL.") { [weak self] body in
+            guard let self else { return }
+            self.style(self.repo, "https://github.com/owner/music-extensions")
+            body.addArrangedSubview(self.repo)
+            body.addArrangedSubview(self.button("Connect repository", "link") { [weak self] in self?.connect() })
+        })
+        stack.addArrangedSubview(card("Extensions", "Install, enable or remove provider extensions.") { [weak self] body in
+            guard let self else { return }
+            self.installed.axis = .vertical
+            self.catalog.axis = .vertical
+            self.installed.spacing = 8
+            self.catalog.spacing = 10
+            body.addArrangedSubview(self.installed)
+            body.addArrangedSubview(self.catalog)
+            body.addArrangedSubview(self.button("Refresh extensions", "arrow.clockwise") { [weak self] in self?.refresh() })
+        })
+        stack.addArrangedSubview(card("Download activity", "Saved in Documents/Vitrine Downloads, separate from Spotify's offline cache.") { [weak self] body in
+            guard let self else { return }
+            self.status.font = .preferredFont(forTextStyle: .footnote)
+            self.status.textColor = .secondaryLabel
+            self.status.numberOfLines = 0
+            self.activity.axis = .vertical
+            self.activity.spacing = 8
+            body.addArrangedSubview(self.status)
+            body.addArrangedSubview(self.activity)
+        })
+    }
+
+    private func card(_ title: String, _ subtitle: String, configure: (UIStackView) -> Void) -> UIView {
+        let card = UIStackView()
+        card.axis = .vertical
+        card.spacing = 9
+        card.isLayoutMarginsRelativeArrangement = true
+        card.layoutMargins = UIEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        card.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.11, alpha: 1) : .secondarySystemGroupedBackground }
+        card.layer.cornerRadius = 16
+        let heading = UILabel()
+        heading.text = title
+        heading.font = .preferredFont(forTextStyle: .headline)
+        let detail = UILabel()
+        detail.text = subtitle
+        detail.font = .preferredFont(forTextStyle: .footnote)
+        detail.textColor = .secondaryLabel
+        detail.numberOfLines = 0
+        card.addArrangedSubview(heading)
+        card.addArrangedSubview(detail)
+        configure(card)
+        return card
+    }
+
+    private func style(_ field: UITextField, _ placeholder: String) {
+        field.placeholder = placeholder
+        field.borderStyle = .roundedRect
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+        field.keyboardType = .URL
+        field.returnKeyType = .done
+        field.clearButtonMode = .whileEditing
+        field.delegate = self
+    }
+
+    private func button(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> UIButton {
+        var config = UIButton.Configuration.tinted()
+        config.title = title
+        config.image = UIImage(systemName: symbol)
+        config.imagePadding = 7
+        config.cornerStyle = .medium
+        let control = UIButton(configuration: config)
+        control.contentHorizontalAlignment = .leading
+        control.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return control
+    }
+
+    private func setStatus(_ value: String, error: Bool = false) {
+        status.text = value
+        status.textColor = error ? .systemRed : .secondaryLabel
+    }
+
+    private func parseList(_ raw: String) -> [[String: Any]] {
+        guard let data = raw.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) else { return [] }
+        if let list = object as? [[String: Any]] { return list }
+        guard let object = object as? [String: Any] else { return [] }
+        for key in ["extensions", "items", "data", "installed"] {
+            if let list = object[key] as? [[String: Any]] { return list }
+        }
+        return []
+    }
+
+    private func clear(_ target: UIStackView) {
+        target.arrangedSubviews.forEach { target.removeArrangedSubview($0); $0.removeFromSuperview() }
+    }
+
+    private func refresh() {
+        setStatus("Loading extension manager…")
+        bridge.refreshExtensions { [weak self] installedJSON, catalogJSON, error in
+            guard let self else { return }
+            guard let installedJSON, let catalogJSON else { self.setStatus(error ?? "Could not load extensions.", error: true); return }
+            self.renderInstalled(installedJSON)
+            self.renderCatalog(catalogJSON)
+            self.setStatus("Extension manager ready.")
+        }
+    }
+
+    private func renderInstalled(_ raw: String) {
+        clear(installed)
+        let list = parseList(raw)
+        if list.isEmpty {
+            let label = UILabel()
+            label.text = "No installed extensions."
+            label.textColor = .secondaryLabel
+            installed.addArrangedSubview(label)
+            return
+        }
+        for item in list {
+            let id = (item["id"] as? String) ?? (item["name"] as? String) ?? ""
+            guard !id.isEmpty else { continue }
+            let name = (item["display_name"] as? String) ?? (item["displayName"] as? String) ?? id
+            let enabled = item["enabled"] as? Bool ?? true
+            let label = UILabel()
+            label.text = "\(name) · \(enabled ? "Enabled" : "Disabled")"
+            label.font = .preferredFont(forTextStyle: .subheadline)
+            label.numberOfLines = 0
+            installed.addArrangedSubview(label)
+            installed.addArrangedSubview(button(enabled ? "Disable" : "Enable", "power") { [weak self] in self?.enable(id, !enabled) })
+            installed.addArrangedSubview(button("Remove extension", "trash") { [weak self] in self?.remove(id) })
+        }
+    }
+
+    private func renderCatalog(_ raw: String) {
+        clear(catalog)
+        let list = parseList(raw)
+        if list.isEmpty {
+            let label = UILabel()
+            label.text = "No extensions listed. Connect a repository containing registry.json."
+            label.textColor = .secondaryLabel
+            label.font = .preferredFont(forTextStyle: .footnote)
+            label.numberOfLines = 0
+            catalog.addArrangedSubview(label)
+            return
+        }
+        for item in list {
+            let id = (item["id"] as? String) ?? (item["name"] as? String) ?? ""
+            guard !id.isEmpty else { continue }
+            let name = (item["display_name"] as? String) ?? (item["displayName"] as? String) ?? id
+            let row = UIStackView()
+            row.axis = .vertical
+            row.spacing = 5
+            let label = UILabel()
+            label.text = name
+            label.font = .preferredFont(forTextStyle: .subheadline)
+            row.addArrangedSubview(label)
+            if let description = item["description"] as? String, !description.isEmpty {
+                let detail = UILabel()
+                detail.text = description
+                detail.font = .preferredFont(forTextStyle: .footnote)
+                detail.textColor = .secondaryLabel
+                detail.numberOfLines = 0
+                row.addArrangedSubview(detail)
+            }
+            row.addArrangedSubview(button("Install \(name)", "arrow.down.to.line") { [weak self] in self?.install(id) })
+            catalog.addArrangedSubview(row)
+        }
+    }
+
+    private func connect() {
+        view.endEditing(true)
+        let url = (repo.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { setStatus("Enter a repository URL first.", error: true); return }
+        setStatus("Connecting to repository…")
+        bridge.connectRepository(url) { [weak self] _, error in
+            guard let self else { return }
+            if let error { self.setStatus(error, error: true) }
+            else { UserDefaults.standard.set(url, forKey: "vitrine.downloader.repository"); self.refresh() }
+        }
+    }
+
+    private func downloadLink() {
+        view.endEditing(true)
+        let url = (link.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { setStatus("Paste a Spotify URL first.", error: true); return }
+        setStatus("Resolving Spotify URL…")
+        bridge.downloadURL(url) { [weak self] error in
+            guard let self else { return }
+            if let error { self.setStatus(error, error: true) }
+            else { self.link.text = nil; self.setStatus("Tracks added to the download queue.") }
+            self.refreshActivity()
+        }
+    }
+
+    private func install(_ id: String) {
+        setStatus("Downloading and verifying extension…")
+        bridge.installExtension(id) { [weak self] error in
+            guard let self else { return }
+            if let error { self.setStatus(error, error: true) }
+            self.refresh()
+        }
+    }
+
+    private func enable(_ id: String, _ value: Bool) {
+        bridge.setExtensionEnabled(id, enabled: value) { [weak self] error in
+            guard let self else { return }
+            if let error { self.setStatus(error, error: true) }
+            self.refresh()
+        }
+    }
+
+    private func remove(_ id: String) {
+        bridge.removeExtension(id) { [weak self] error in
+            guard let self else { return }
+            if let error { self.setStatus(error, error: true) }
+            self.refresh()
+        }
+    }
+
+    private func refreshActivity() {
+        clear(activity)
+        let list = bridge.installedSnapshot()
+        if list.isEmpty {
+            let label = UILabel()
+            label.text = "No downloads yet."
+            label.textColor = .secondaryLabel
+            activity.addArrangedSubview(label)
+        } else {
+            for item in list.prefix(12) {
+                let label = UILabel()
+                label.text = "\(item["state"] ?? "Queued") · \(item["title"] ?? "Track")\n\(item["detail"] ?? "")"
+                label.font = .preferredFont(forTextStyle: .footnote)
+                label.textColor = item["state"] == "Failed" ? .systemRed : .secondaryLabel
+                label.numberOfLines = 0
+                activity.addArrangedSubview(label)
+            }
+        }
+        let progress = bridge.progressJSON()
+        if progress != "{\"items\":{}}" {
+            let label = UILabel()
+            label.text = "Engine progress: \(progress)"
+            label.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
+            label.textColor = .tertiaryLabel
+            label.numberOfLines = 0
+            activity.addArrangedSubview(label)
+        }
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        return true
+    }
+}
