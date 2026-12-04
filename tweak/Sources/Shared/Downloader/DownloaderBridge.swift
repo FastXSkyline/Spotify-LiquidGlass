@@ -19,6 +19,11 @@ public final class SGDownloaderBridge: NSObject {
     private var downloadDir = ""
     private var recent: [[String: String]] = []
 
+    private override init() {
+        recent = UserDefaults.standard.array(forKey: "vitrine.downloader.activity") as? [[String: String]] ?? []
+        super.init()
+    }
+
     private func error(_ message: String, code: Int = 1) -> NSError {
         NSError(domain: "VitrineDownloader", code: code, userInfo: [NSLocalizedDescriptionKey: message])
     }
@@ -81,7 +86,8 @@ public final class SGDownloaderBridge: NSObject {
             sourceDirectory: dirs.sources.path,
             dataDirectory: dirs.data.path,
             masterKey: try masterKey(),
-            appVersion: "Vitrine-Downloader/1",
+            // Extension manifests enforce minAppVersion, so this must be a numeric SpotiFLAC-compatible version.
+            appVersion: "5.2.7",
             timeoutMs: 30_000
         )
         let env = nativeManager.environment()
@@ -92,7 +98,32 @@ public final class SGDownloaderBridge: NSObject {
         if currentURL.isEmpty && !savedURL.isEmpty {
             try nativeRepository.setRegistryUrl(url: savedURL)
         }
-        _ = try nativeManager.loadAll()
+        let loadReport = try nativeManager.loadAll()
+        if let data = loadReport.data(using: .utf8),
+           let report = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let errors = report["errors"] as? [String], !errors.isEmpty {
+            NSLog("[VitrineDownloader] Extension load warnings: %@", errors.joined(separator: " | "))
+        }
+
+        // Repair extensions disabled by the first build's invalid non-semver appVersion.
+        let enableMigrationKey = "vitrine.downloader.enable-migration.v1"
+        if !UserDefaults.standard.bool(forKey: enableMigrationKey),
+           let raw = try? nativeManager.installed(),
+           let data = raw.data(using: .utf8),
+           let entries = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
+            for entry in entries {
+                guard let id = entry["id"] as? String,
+                      (entry["enabled"] as? Bool) == false else { continue }
+                do {
+                    try nativeManager.setEnabled(extensionId: id, enabled: true)
+                    NSLog("[VitrineDownloader] Re-enabled compatible extension after version fix: %@", id)
+                } catch {
+                    NSLog("[VitrineDownloader] Could not re-enable %@: %@", id, error.localizedDescription)
+                }
+            }
+            UserDefaults.standard.set(true, forKey: enableMigrationKey)
+        }
+
         manager = nativeManager
         repository = nativeRepository
         sourceDir = dirs.sources.path
@@ -238,8 +269,15 @@ public final class SGDownloaderBridge: NSObject {
                 try self.start()
                 guard let manager = self.manager, let repository = self.repository else { throw self.error("Extension manager is unavailable.") }
                 let package = try repository.download(extensionId: id, destinationDirectory: self.sourceDir)
-                _ = try manager.install(packagePath: package)
-                _ = try manager.loadAll()
+                let installedJSON = try manager.install(packagePath: package)
+                guard let data = installedJSON.data(using: .utf8),
+                      let installed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let installedID = installed["id"] as? String else {
+                    throw self.error("The extension package installed, but the engine did not return its extension ID.")
+                }
+                // Use the manifest ID (which may differ from the registry listing ID) and start the
+                // provider immediately after installation.
+                try manager.setEnabled(extensionId: installedID, enabled: true)
                 DispatchQueue.main.async { completion(nil) }
             } catch { DispatchQueue.main.async { completion(error.localizedDescription) } }
         }
@@ -251,7 +289,6 @@ public final class SGDownloaderBridge: NSObject {
                 try self.start()
                 guard let manager = self.manager else { throw self.error("Extension manager is unavailable.") }
                 try manager.setEnabled(extensionId: id, enabled: enabled)
-                _ = try manager.loadAll()
                 DispatchQueue.main.async { completion(nil) }
             } catch { DispatchQueue.main.async { completion(error.localizedDescription) } }
         }
@@ -265,6 +302,55 @@ public final class SGDownloaderBridge: NSObject {
                 try manager.remove(extensionId: id)
                 DispatchQueue.main.async { completion(nil) }
             } catch { DispatchQueue.main.async { completion(error.localizedDescription) } }
+        }
+    }
+
+    func listDownloadedFiles(completion: @escaping ([URL], String?) -> Void) {
+        engineQueue.async {
+            do {
+                try self.start()
+                let root = URL(fileURLWithPath: self.downloadDir, isDirectory: true)
+                guard let enumerator = FileManager.default.enumerator(
+                    at: root,
+                    includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
+                    options: [.skipsHiddenFiles]
+                ) else {
+                    throw self.error("The Vitrine Downloads folder could not be read.")
+                }
+                let audioExtensions: Set<String> = ["flac", "m4a", "mp3", "aac", "ogg", "opus", "wav", "aiff", "alac"]
+                var files: [URL] = []
+                for case let file as URL in enumerator {
+                    guard audioExtensions.contains(file.pathExtension.lowercased()) else { continue }
+                    let values = try? file.resourceValues(forKeys: [.isRegularFileKey])
+                    if values?.isRegularFile == true { files.append(file) }
+                }
+                files.sort {
+                    let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    return a > b
+                }
+                DispatchQueue.main.async { completion(files, nil) }
+            } catch {
+                DispatchQueue.main.async { completion([], error.localizedDescription) }
+            }
+        }
+    }
+
+    func deleteDownloadedFile(_ file: URL, completion: @escaping (String?) -> Void) {
+        engineQueue.async {
+            do {
+                try self.start()
+                let root = URL(fileURLWithPath: self.downloadDir, isDirectory: true).standardizedFileURL
+                let target = file.standardizedFileURL
+                let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+                guard target.path.hasPrefix(prefix) else {
+                    throw self.error("Refusing to delete a file outside Vitrine Downloads.")
+                }
+                try FileManager.default.removeItem(at: target)
+                DispatchQueue.main.async { completion(nil) }
+            } catch {
+                DispatchQueue.main.async { completion(error.localizedDescription) }
+            }
         }
     }
 
@@ -286,9 +372,126 @@ public final class SGDownloaderBridge: NSObject {
     }
 }
 
+private final class SGDownloaderLibraryController: UITableViewController {
+    private let bridge = SGDownloaderBridge.shared()
+    private var files: [URL] = []
+    private var observer: NSObjectProtocol?
+
+    init() {
+        super.init(style: .insetGrouped)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Downloaded songs"
+        overrideUserInterfaceStyle = .dark
+        tableView.backgroundColor = UIColor(white: 0.055, alpha: 1)
+        tableView.separatorColor = UIColor(white: 1, alpha: 0.1)
+        tableView.rowHeight = 68
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "downloaded-file")
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "Refresh", style: .plain, target: self, action: #selector(reloadFiles)
+        )
+        let refresh = UIRefreshControl()
+        refresh.addTarget(self, action: #selector(reloadFiles), for: .valueChanged)
+        refreshControl = refresh
+        observer = NotificationCenter.default.addObserver(
+            forName: SGDownloaderChanged, object: bridge, queue: .main
+        ) { [weak self] _ in self?.reloadFiles() }
+        reloadFiles()
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    @objc private func reloadFiles() {
+        bridge.listDownloadedFiles { [weak self] files, error in
+            guard let self else { return }
+            self.files = files
+            self.tableView.reloadData()
+            self.refreshControl?.endRefreshing()
+            if files.isEmpty {
+                let label = UILabel()
+                label.textAlignment = .center
+                label.numberOfLines = 0
+                label.textColor = .secondaryLabel
+                label.text = error.map { "Could not read Vitrine Downloads.\n\($0)" }
+                    ?? "No downloaded songs yet.\nUse Download track in the player menu to save a song here."
+                label.font = .preferredFont(forTextStyle: .body)
+                self.tableView.backgroundView = label
+            } else {
+                self.tableView.backgroundView = nil
+            }
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        files.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "downloaded-file", for: indexPath)
+        let file = files[indexPath.row]
+        let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let size = values?.fileSize ?? 0
+        let date = values?.contentModificationDate
+        let sizeText = ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+        let dateText = date.map { DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .short) } ?? ""
+        var content = cell.defaultContentConfiguration()
+        content.text = file.deletingPathExtension().lastPathComponent
+        content.secondaryText = [sizeText, dateText].filter { !$0.isEmpty }.joined(separator: " · ")
+        content.image = UIImage(systemName: "waveform")
+        content.imageProperties.tintColor = .systemGreen
+        cell.contentConfiguration = content
+        cell.accessoryType = .disclosureIndicator
+        cell.backgroundColor = UIColor(white: 0.09, alpha: 1)
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        share(files[indexPath.row])
+    }
+
+    override func tableView(
+        _ tableView: UITableView,
+        trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
+    ) -> UISwipeActionsConfiguration? {
+        let file = files[indexPath.row]
+        let remove = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, _, done in
+            guard let self else { done(false); return }
+            self.bridge.deleteDownloadedFile(file) { error in
+                if let error {
+                    let alert = UIAlertController(title: "Could Not Delete", message: error, preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "OK", style: .default))
+                    self.present(alert, animated: true)
+                }
+                self.reloadFiles()
+                done(error == nil)
+            }
+        }
+        return UISwipeActionsConfiguration(actions: [remove])
+    }
+
+    private func share(_ file: URL) {
+        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        }
+        present(sheet, animated: true)
+    }
+}
+
 @objc(SGDownloaderPageFactory)
 public final class SGDownloaderPageFactory: NSObject {
     @objc(makePage) public static func makePage() -> UIViewController { SGDownloaderSettingsController() }
+    @objc(makeLibraryPage) public static func makeLibraryPage() -> UIViewController { SGDownloaderLibraryController() }
 }
 
 private final class SGDownloaderSettingsController: UIViewController, UITextFieldDelegate {
@@ -409,7 +612,13 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
         config.cornerStyle = .medium
         let control = UIButton(configuration: config)
         control.contentHorizontalAlignment = .leading
-        control.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        control.isUserInteractionEnabled = true
+        control.accessibilityTraits = .button
+        control.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+        control.addAction(UIAction { _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        }, for: .touchUpInside)
         return control
     }
 
@@ -432,14 +641,14 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
         target.arrangedSubviews.forEach { target.removeArrangedSubview($0); $0.removeFromSuperview() }
     }
 
-    private func refresh() {
-        setStatus("Loading extension manager…")
+    private func refresh(finalStatus: String? = nil, showError: Bool = false) {
+        if finalStatus == nil { setStatus("Loading extension manager…") }
         bridge.refreshExtensions { [weak self] installedJSON, catalogJSON, error in
             guard let self else { return }
             guard let installedJSON, let catalogJSON else { self.setStatus(error ?? "Could not load extensions.", error: true); return }
             self.renderInstalled(installedJSON)
             self.renderCatalog(catalogJSON)
-            self.setStatus("Extension manager ready.")
+            self.setStatus(finalStatus ?? "Extension manager ready.", error: showError)
         }
     }
 
@@ -463,6 +672,14 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
             label.font = .preferredFont(forTextStyle: .subheadline)
             label.numberOfLines = 0
             installed.addArrangedSubview(label)
+            if let message = item["error_message"] as? String, !message.isEmpty {
+                let diagnostic = UILabel()
+                diagnostic.text = message
+                diagnostic.textColor = .systemRed
+                diagnostic.font = .preferredFont(forTextStyle: .footnote)
+                diagnostic.numberOfLines = 0
+                installed.addArrangedSubview(diagnostic)
+            }
             installed.addArrangedSubview(button(enabled ? "Disable" : "Enable", "power") { [weak self] in self?.enable(id, !enabled) })
             installed.addArrangedSubview(button("Remove extension", "trash") { [weak self] in self?.remove(id) })
         }
@@ -512,7 +729,10 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
         bridge.connectRepository(url) { [weak self] _, error in
             guard let self else { return }
             if let error { self.setStatus(error, error: true) }
-            else { UserDefaults.standard.set(url, forKey: "vitrine.downloader.repository"); self.refresh() }
+            else {
+                UserDefaults.standard.set(url, forKey: "vitrine.downloader.repository")
+                self.refresh(finalStatus: "Repository connected. Extension catalog refreshed.")
+            }
         }
     }
 
@@ -530,27 +750,33 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
     }
 
     private func install(_ id: String) {
-        setStatus("Downloading and verifying extension…")
+        setStatus("Downloading, validating and enabling extension…")
         bridge.installExtension(id) { [weak self] error in
             guard let self else { return }
-            if let error { self.setStatus(error, error: true) }
-            self.refresh()
+            if let error {
+                self.refresh(finalStatus: "Installation failed: \(error)", showError: true)
+            } else {
+                self.refresh(finalStatus: "Extension installed and enabled.")
+            }
         }
     }
 
     private func enable(_ id: String, _ value: Bool) {
+        setStatus(value ? "Enabling extension…" : "Disabling extension…")
         bridge.setExtensionEnabled(id, enabled: value) { [weak self] error in
             guard let self else { return }
-            if let error { self.setStatus(error, error: true) }
-            self.refresh()
+            let message = error.map { "Could not \(value ? "enable" : "disable") extension: \($0)" }
+                ?? (value ? "Extension enabled." : "Extension disabled.")
+            self.refresh(finalStatus: message, showError: error != nil)
         }
     }
 
     private func remove(_ id: String) {
+        setStatus("Removing extension…")
         bridge.removeExtension(id) { [weak self] error in
             guard let self else { return }
-            if let error { self.setStatus(error, error: true) }
-            self.refresh()
+            let message = error.map { "Could not remove extension: \($0)" } ?? "Extension removed."
+            self.refresh(finalStatus: message, showError: error != nil)
         }
     }
 
