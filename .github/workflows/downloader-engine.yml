@@ -1,14 +1,6 @@
 name: Validate SpotiFLAC downloader integration
 
 on:
-  push:
-    branches: [feat/spotiflac-downloader-integration]
-    paths:
-      - '.gitmodules'
-      - 'vendor/spotiflac-engine'
-      - 'scripts/build-downloader-engine.sh'
-      - 'tweak/**'
-      - '.github/workflows/downloader-engine.yml'
   pull_request:
     branches: [main]
     paths:
@@ -18,6 +10,10 @@ on:
       - 'tweak/**'
       - '.github/workflows/downloader-engine.yml'
   workflow_dispatch:
+
+concurrency:
+  group: spotiflac-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   THEOS: ${{ github.workspace }}/theos
@@ -45,7 +41,9 @@ jobs:
         run: cargo +1.99.0 check --locked -p spotiflac-mobile
 
   build-ios-engine-and-tweak:
-    runs-on: macos-latest
+    # Intel avoids the macos-latest ARM runner pool that has been failing to provision.
+    runs-on: macos-26-intel
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
@@ -59,7 +57,7 @@ jobs:
 
       - uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '26.6'
 
       - name: Install build tools
         run: |
@@ -71,7 +69,6 @@ jobs:
           fi
           rustup toolchain install 1.99.0 --profile minimal
           rustup target add --toolchain 1.99.0 aarch64-apple-ios
-          echo "$(brew --prefix llvm)/lib"
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
 
       - uses: actions/cache@v4
