@@ -12,8 +12,12 @@ public final class SGDownloaderBridge: NSObject {
     private let engineQueue = DispatchQueue(label: "com.vitrine.downloader.engine", qos: .userInitiated)
     private let downloadQueue = DispatchQueue(label: "com.vitrine.downloader.downloads", qos: .utility)
     private let lock = NSLock()
+    private static let providerRegistryURL = "https://raw.githubusercontent.com/mornyeapp/Mornye-Extension/main/registry.json"
+    private static let requiredProviderIDs = ["spotify-web", "ytmusic-spotiflac"]
+
     private var manager: ExtensionManager?
     private var repository: ExtensionRepository?
+    private var providerRepository: ExtensionRepository?
     private var downloadState: DownloadState?
     private var sourceDir = ""
     private var downloadDir = ""
@@ -93,6 +97,12 @@ public final class SGDownloaderBridge: NSObject {
         let env = nativeManager.environment()
         try env.setAllowedDownloadDirectories(directories: [dirs.downloads.path])
         let nativeRepository = try ExtensionRepository(manager: nativeManager, cacheDirectory: dirs.cache.path)
+        // Keep the user's extension catalog separate. This pinned provider registry supplies the
+        // Spotify URL resolver and YouTube Music download provider required by the player action.
+        let providerCache = dirs.cache.appendingPathComponent("RequiredProviders", isDirectory: true)
+        try FileManager.default.createDirectory(at: providerCache, withIntermediateDirectories: true, attributes: nil)
+        let nativeProviderRepository = try ExtensionRepository(manager: nativeManager, cacheDirectory: providerCache.path)
+        try nativeProviderRepository.setRegistryUrl(url: Self.providerRegistryURL)
         let savedURL = UserDefaults.standard.string(forKey: "vitrine.downloader.repository") ?? ""
         let currentURL = (try? nativeRepository.registryUrl()) ?? ""
         if currentURL.isEmpty && !savedURL.isEmpty {
@@ -126,6 +136,7 @@ public final class SGDownloaderBridge: NSObject {
 
         manager = nativeManager
         repository = nativeRepository
+        providerRepository = nativeProviderRepository
         sourceDir = dirs.sources.path
         downloadDir = dirs.downloads.path
         lock.lock()
@@ -156,6 +167,61 @@ public final class SGDownloaderBridge: NSObject {
             return value
         }
         return nil
+    }
+
+    private func ensureRequiredProviders(manager: ExtensionManager) throws {
+        guard let providerRepository else {
+            throw error("The required-provider repository is unavailable.")
+        }
+        let raw = try manager.installed()
+        guard let data = raw.data(using: .utf8),
+              let entries = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
+            throw error("Could not inspect installed extensions before preparing Spotify downloads.")
+        }
+
+        for requiredID in Self.requiredProviderIDs {
+            if let entry = entries.first(where: {
+                let id = (($0["id"] as? String) ?? ($0["name"] as? String) ?? "")
+                return id.caseInsensitiveCompare(requiredID) == .orderedSame
+            }) {
+                let installedID = (entry["id"] as? String) ?? requiredID
+                let enabled = entry["enabled"] as? Bool ?? false
+                let message = (entry["error_message"] as? String) ?? ""
+                if !enabled || !message.isEmpty {
+                    do {
+                        try manager.setEnabled(extensionId: installedID, enabled: true)
+                        NSLog("[VitrineDownloader] Re-enabled required provider: %@", installedID)
+                    } catch {
+                        throw self.error("Could not enable required provider \(installedID): \(error.localizedDescription)")
+                    }
+                }
+                continue
+            }
+
+            do {
+                let package = try providerRepository.download(
+                    extensionId: requiredID,
+                    destinationDirectory: sourceDir
+                )
+                let installedJSON = try manager.install(packagePath: package)
+                guard let installedData = installedJSON.data(using: .utf8),
+                      let installed = (try? JSONSerialization.jsonObject(with: installedData)) as? [String: Any],
+                      let installedID = installed["id"] as? String else {
+                    throw self.error("The \(requiredID) package installed without returning its extension ID.")
+                }
+                try manager.setEnabled(extensionId: installedID, enabled: true)
+                NSLog("[VitrineDownloader] Installed and enabled required provider: %@", installedID)
+            } catch {
+                throw self.error("Could not prepare required provider \(requiredID): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func actionableDownloadError(_ message: String) -> String {
+        if message.localizedCaseInsensitiveContains("no extension found to handle URL") {
+            return "Spotify Web could not resolve this Spotify link. The required resolver must be installed and enabled; check the extension registry connection, then retry. Details: \(message)"
+        }
+        return message
     }
 
     private func enqueue(_ track: [String: Any], manager: ExtensionManager) {
@@ -208,9 +274,11 @@ public final class SGDownloaderBridge: NSObject {
                     self.update(UUID().uuidString, title, "Failed", "No Spotify track is currently playing.")
                     return
                 }
+                self.update(UUID().uuidString, title, "Preparing", "Checking Spotify resolver and download provider…")
+                try self.ensureRequiredProviders(manager: manager)
                 self.enqueue(["spotify_id": id, "name": title, "artists": artist, "album_name": album, "duration_ms": durationMs], manager: manager)
             } catch {
-                self.update(UUID().uuidString, title, "Failed", error.localizedDescription)
+                self.update(UUID().uuidString, title, "Failed", self.actionableDownloadError(error.localizedDescription))
             }
         }
     }
@@ -220,6 +288,7 @@ public final class SGDownloaderBridge: NSObject {
             do {
                 try self.start()
                 guard let manager = self.manager else { throw self.error("Downloader is unavailable.") }
+                try self.ensureRequiredProviders(manager: manager)
                 let raw = try manager.handleUrlJson(url: url)
                 guard let data = raw.data(using: .utf8),
                       let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -233,7 +302,10 @@ public final class SGDownloaderBridge: NSObject {
                 guard !tracks.isEmpty else { throw self.error("The link handler returned no tracks.") }
                 tracks.forEach { self.enqueue($0, manager: manager) }
                 DispatchQueue.main.async { completion(nil) }
-            } catch { DispatchQueue.main.async { completion(error.localizedDescription) } }
+            } catch {
+                let message = self.actionableDownloadError(error.localizedDescription)
+                DispatchQueue.main.async { completion(message) }
+            }
         }
     }
 
@@ -537,7 +609,7 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
             stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
-        stack.addArrangedSubview(card("Download from Spotify", "Paste a song, album or playlist URL. A link-handler extension resolves it into tracks.") { [weak self] body in
+        stack.addArrangedSubview(card("Download from Spotify", "Spotify Web resolves links and YouTube Music downloads audio. Missing required providers are prepared automatically on the first download.") { [weak self] body in
             guard let self else { return }
             self.style(self.link, "https://open.spotify.com/playlist/…")
             body.addArrangedSubview(self.link)
