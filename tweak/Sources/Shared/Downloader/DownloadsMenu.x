@@ -41,14 +41,14 @@ static char kSGDownloaderContainer;
     _icon.translatesAutoresizingMaskIntoConstraints = NO;
     labels.translatesAutoresizingMaskIntoConstraints = NO;
     [NSLayoutConstraint activateConstraints:@[
-        self.heightAnchor.constraint(equalToConstant:60),
-        _icon.leadingAnchor.constraint(equalTo:self.leadingAnchor, constant:20),
-        _icon.centerYAnchor.constraint(equalTo:self.centerYAnchor),
-        _icon.widthAnchor.constraint(equalToConstant:24),
-        _icon.heightAnchor.constraint(equalToConstant:24),
-        labels.leadingAnchor.constraint(equalTo:_icon.trailingAnchor, constant:16),
-        labels.trailingAnchor.constraint(equalTo:self.trailingAnchor, constant:-16),
-        labels.centerYAnchor.constraint(equalTo:self.centerYAnchor)
+        [self.heightAnchor constraintEqualToConstant:60],
+        [_icon.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:20],
+        [_icon.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [_icon.widthAnchor constraintEqualToConstant:24],
+        [_icon.heightAnchor constraintEqualToConstant:24],
+        [labels.leadingAnchor constraintEqualToAnchor:_icon.trailingAnchor constant:16],
+        [labels.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16],
+        [labels.centerYAnchor constraintEqualToAnchor:self.centerYAnchor]
     ]];
     [self addTarget:self action:@selector(download) forControlEvents:UIControlEventTouchUpInside];
     return self;
