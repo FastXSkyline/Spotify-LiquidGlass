@@ -71,7 +71,7 @@ jobs:
           rustup target add --toolchain 1.99.0 aarch64-apple-ios
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: vendor/spotiflac-engine/rust_backend/target
           key: ${{ runner.os }}-spotiflac-ios-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
@@ -80,6 +80,25 @@ jobs:
 
       - name: Build SpotiFLAC iOS Rust library and UniFFI bindings
         run: ./scripts/build-downloader-engine.sh
+
+      # Save immediately after the expensive Rust build. A later Theos link failure must not discard this cache.
+      - name: Save SpotiFLAC iOS Rust build cache
+        uses: actions/cache/save@v4
+        with:
+          path: vendor/spotiflac-engine/rust_backend/target
+          key: ${{ runner.os }}-spotiflac-ios-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
+
+      # SGFlagList.m is intentionally generated from the supplied decrypted IPA and gitignored.
+      # This validation job has no IPA, so an empty CI-only table lets the linker validate the tweak sources.
+      - name: Provide CI-only feature flag table
+        run: |
+          cat > tweak/Sources/Shared/Flags/SGFlagList.m <<'EOF'
+          #import "Flags.h"
+          const SGFlagDef SGFlagTable[] = {
+              { "ci.validation.placeholder", SGFlagUnknown, 0, 0, 0 },
+          };
+          const NSUInteger SGFlagCount = 0;
+          EOF
 
       - name: Compile Vitrine tweak with downloader linked
         run: gmake -C tweak clean package SG_DRIVER=0
