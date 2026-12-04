@@ -1,0 +1,58 @@
+name: Validate SpotiFLAC downloader integration
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.gitmodules'
+      - 'vendor/spotiflac-engine'
+      - 'scripts/build-downloader-engine.sh'
+      - 'tweak/**'
+      - '.github/workflows/downloader-engine.yml'
+  workflow_dispatch:
+
+env:
+  THEOS: ${{ github.workspace }}/theos
+
+jobs:
+  build-ios-engine-and-tweak:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - uses: actions/checkout@v5
+        with:
+          repository: theos/theos
+          path: theos
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Install build tools
+        run: |
+          brew install make dpkg ldid llvm
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install 1.99.0 --profile minimal
+          rustup target add --toolchain 1.99.0 aarch64-apple-ios
+          echo "$(brew --prefix llvm)/lib"
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v4
+        with:
+          path: vendor/spotiflac-engine/rust_backend/target
+          key: ${{ runner.os }}-spotiflac-ios-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-spotiflac-ios-
+
+      - name: Build SpotiFLAC iOS Rust library and UniFFI bindings
+        run: ./scripts/build-downloader-engine.sh
+
+      - name: Compile Vitrine tweak with downloader linked
+        run: gmake -C tweak clean package SG_DRIVER=0
