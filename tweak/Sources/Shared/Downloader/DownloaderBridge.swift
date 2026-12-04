@@ -1,7 +1,6 @@
 import Foundation
 import Security
 import UIKit
-import SpotiFLACBackend
 
 private let SGDownloaderChanged = Notification.Name("com.vitrine.downloader.changed")
 
@@ -108,6 +107,7 @@ public final class SGDownloaderBridge: NSObject {
         recent.removeAll { $0["id"] == id }
         recent.insert(["id": id, "title": title, "state": state, "detail": detail], at: 0)
         if recent.count > 40 { recent.removeLast(recent.count - 40) }
+        UserDefaults.standard.set(recent, forKey: "vitrine.downloader.activity")
         lock.unlock()
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: SGDownloaderChanged, object: self)

@@ -13,7 +13,7 @@ export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
 rustup target add aarch64-apple-ios
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="-isysroot $SDK --target=arm64-apple-ios16.0"
+export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="-isysroot \"$SDK\" --target=arm64-apple-ios16.0"
 echo "==> building host library for UniFFI binding generation"
 cargo build --locked --release -p spotiflac-mobile
 HOST_LIBRARY="$CARGO_TARGET_DIR/release/libspotiflac_mobile.dylib"
