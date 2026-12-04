@@ -22,6 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: feat/spotiflac-downloader-integration
           submodules: recursive
 
       - uses: levibostian/action-hide-sensitive-inputs@v1
