@@ -224,10 +224,11 @@ public final class SGDownloaderBridge: NSObject {
         return message
     }
 
-    private func enqueue(_ track: [String: Any], manager: ExtensionManager) {
+    private func enqueue(_ track: [String: Any], manager: ExtensionManager, itemID suppliedItemID: String? = nil) {
+        let itemID = suppliedItemID ?? UUID().uuidString
         let rawID = (track["spotify_id"] as? String) ?? (track["spotify_uri"] as? String) ?? (track["id"] as? String) ?? ""
         guard let spotifyID = spotifyTrackID(rawID) else {
-            update(UUID().uuidString, (track["name"] as? String) ?? "Track", "Failed", "The URL handler did not return a Spotify track ID.")
+            update(itemID, (track["name"] as? String) ?? "Track", "Failed", "The URL handler did not return a Spotify track ID.")
             return
         }
         let title = (track["name"] as? String) ?? (track["track_name"] as? String) ?? "Unknown track"
@@ -239,7 +240,6 @@ public final class SGDownloaderBridge: NSObject {
         let album = (track["album_name"] as? String) ?? ""
         let cover = (track["cover_url"] as? String) ?? ""
         let duration = (track["duration_ms"] as? NSNumber)?.int64Value ?? 0
-        let itemID = UUID().uuidString
         update(itemID, title, "Queued", "Waiting for an available extension…")
         downloadQueue.async {
             self.update(itemID, title, "Downloading", "Resolving an installed provider…")
@@ -268,17 +268,22 @@ public final class SGDownloaderBridge: NSObject {
     @objc(queueTrackWithURI:title:artist:album:durationMs:)
     public func queueTrack(uri: String, title: String, artist: String, album: String, durationMs: Int64) {
         engineQueue.async {
+            let activityID = UUID().uuidString
             do {
                 try self.start()
                 guard let manager = self.manager, let id = self.spotifyTrackID(uri) else {
-                    self.update(UUID().uuidString, title, "Failed", "No Spotify track is currently playing.")
+                    self.update(activityID, title, "Failed", "No Spotify track is currently playing.")
                     return
                 }
-                self.update(UUID().uuidString, title, "Preparing", "Checking Spotify resolver and download provider…")
+                self.update(activityID, title, "Preparing", "Checking Spotify resolver and download provider…")
                 try self.ensureRequiredProviders(manager: manager)
-                self.enqueue(["spotify_id": id, "name": title, "artists": artist, "album_name": album, "duration_ms": durationMs], manager: manager)
+                self.enqueue(
+                    ["spotify_id": id, "name": title, "artists": artist, "album_name": album, "duration_ms": durationMs],
+                    manager: manager,
+                    itemID: activityID
+                )
             } catch {
-                self.update(UUID().uuidString, title, "Failed", self.actionableDownloadError(error.localizedDescription))
+                self.update(activityID, title, "Failed", self.actionableDownloadError(error.localizedDescription))
             }
         }
     }
