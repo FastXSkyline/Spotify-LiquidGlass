@@ -18,15 +18,18 @@ env:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: feat/spotiflac-downloader-integration
+          submodules: recursive
 
       - uses: levibostian/action-hide-sensitive-inputs@v1
 
       - uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '26.6'
 
       - uses: actions/checkout@v5
         with:
@@ -36,8 +39,23 @@ jobs:
 
       - name: Install tools
         run: |
-          brew install make dpkg ldid
+          brew install make dpkg ldid llvm
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            export PATH="$HOME/.cargo/bin:$PATH"
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          rustup toolchain install 1.99.0 --profile minimal
+          rustup default 1.99.0
+          rustup target add aarch64-apple-ios
           python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
+
+      - uses: actions/cache@v4
+        with:
+          path: vendor/spotiflac-engine/rust_backend/target
+          key: ${{ runner.os }}-spotiflac-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-spotiflac-
 
       - name: Download IPA
         run: |
