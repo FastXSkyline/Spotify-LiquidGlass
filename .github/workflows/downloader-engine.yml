@@ -28,7 +28,7 @@ jobs:
     runs-on: [self-hosted, windows, x64]
     steps:
       - name: Enable Git long paths on Windows
-        shell: pwsh
+        shell: powershell
         run: git config --global core.longpaths true
 
       - uses: actions/checkout@v5
@@ -36,11 +36,11 @@ jobs:
           submodules: recursive
 
       - name: Install pinned Rust toolchain
-        shell: pwsh
+        shell: powershell
         run: rustup toolchain install 1.99.0 --profile minimal
 
       - name: Compile SpotiFLAC mobile crate for Windows
-        shell: pwsh
+        shell: powershell
         working-directory: vendor/spotiflac-engine/rust_backend
         run: cargo +1.99.0 check --locked -p spotiflac-mobile
 
