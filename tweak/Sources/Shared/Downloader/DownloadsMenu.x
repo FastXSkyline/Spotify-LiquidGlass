@@ -87,28 +87,33 @@ static void SGDownloaderInstall(UIViewController *menu) {
         row = [[SGDownloaderPlayerRow alloc] initWithFrame:CGRectZero];
         objc_setAssociatedObject(menu, &kSGDownloaderRow, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    UIView *footer = table.tableFooterView;
+    UIView *header = table.tableHeaderView;
     UIView *container = objc_getAssociatedObject(menu, &kSGDownloaderContainer);
-    if (footer == container && container) return;
+    if (header == container && container) return;
 
     CGFloat width = CGRectGetWidth(table.bounds);
     CGFloat previousHeight = 0;
-    if (footer && footer != row && footer != container) {
-        CGFloat intrinsic = footer.intrinsicContentSize.height;
-        previousHeight = intrinsic >= 0 ? intrinsic : footer.bounds.size.height;
+    if (header && header != row && header != container) {
+        previousHeight = CGRectGetHeight(header.bounds);
+        if (previousHeight <= 0) {
+            CGSize measured = [header systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height)];
+            if (isfinite(measured.height) && measured.height > 0) previousHeight = measured.height;
+        }
     }
-    UIView *wrapper = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, previousHeight + 60)];
+    const CGFloat rowHeight = 64;
+    UIView *wrapper = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, previousHeight + rowHeight)];
     wrapper.backgroundColor = UIColor.clearColor;
-    if (footer && footer != row && footer != container) {
-        CGRect frame = footer.frame;
+    if (header && header != row && header != container) {
+        CGRect frame = header.frame;
         frame.origin = CGPointZero;
         frame.size.width = width;
-        footer.frame = frame;
-        [wrapper addSubview:footer];
+        frame.size.height = previousHeight;
+        header.frame = frame;
+        [wrapper addSubview:header];
     }
-    row.frame = CGRectMake(0, previousHeight, width, 60);
+    row.frame = CGRectMake(0, previousHeight, width, rowHeight);
     [wrapper addSubview:row];
-    table.tableFooterView = wrapper;
+    table.tableHeaderView = wrapper;
     objc_setAssociatedObject(menu, &kSGDownloaderContainer, wrapper, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [table invalidateIntrinsicContentSize];
 }
