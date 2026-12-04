@@ -46,6 +46,7 @@ void SGDownloaderOpenDownloadsTabFromView(UIView *source) {
         else navigation = page.navigationController;
     }
 
-    UIViewController *presenter = navigation.topViewController ?: owner ?: SGTopController();
+    UIViewController *presenter = navigation.topViewController ?: owner;
+    if (!presenter) return;
     SGShowPage(presenter, SGDownloaderMakeTabPage());
 }
