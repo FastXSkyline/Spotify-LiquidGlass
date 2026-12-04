@@ -23,6 +23,23 @@ env:
   THEOS: ${{ github.workspace }}/theos
 
 jobs:
+  windows-self-hosted-rust-check:
+    name: Windows self-hosted Rust check
+    runs-on: [self-hosted, windows, x64]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install 1.99.0 --profile minimal
+
+      - name: Compile SpotiFLAC mobile crate for Windows
+        shell: pwsh
+        working-directory: vendor/spotiflac-engine/rust_backend
+        run: cargo +1.99.0 check --locked -p spotiflac-mobile
+
   build-ios-engine-and-tweak:
     runs-on: macos-latest
     steps:
