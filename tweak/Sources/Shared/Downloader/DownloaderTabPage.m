@@ -141,7 +141,10 @@ static id SGDownloaderPlaylistModelFromView(UIView *source) {
     return nil;
 }
 
+static void SGDownloaderInstallBadgeObserver(void);
+
 BOOL SGDownloaderQueuePlaylistFromView(UIView *source) {
+    SGDownloaderInstallBadgeObserver();
     if (!source) return NO;
     id model = SGDownloaderPlaylistModelFromView(source);
     NSMutableSet *visited = [NSMutableSet set];
@@ -158,6 +161,7 @@ BOOL SGDownloaderQueuePlaylistFromView(UIView *source) {
 }
 
 NSString *SGDownloaderTrackURIForView(UIView *view) {
+    SGDownloaderInstallBadgeObserver();
     return SGDownloaderFindURIInObject(view, @"track", [NSMutableSet set], 0, @"track");
 }
 
