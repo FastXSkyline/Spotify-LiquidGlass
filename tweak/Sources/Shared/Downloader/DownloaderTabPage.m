@@ -2,6 +2,9 @@
 #import "Settings/SGPage.h"
 #import "Shared/Downloader/Downloader.h"
 #import <objc/message.h>
+#import <AVFoundation/AVFoundation.h>
+#import <MediaPlayer/MediaPlayer.h>
+#import "Shared/Player/PlayerState.h"
 
 // Spotify's playlist header keeps its model behind headerController.defaultHeaderViewModel.
 // Model property names have moved between Spotify builds, so this reads only a small allow-list of
@@ -191,6 +194,381 @@ NSString *SGDownloaderTrackURIForView(UIView *view) {
 
 BOOL SGDownloaderIsDownloadsTabURI(NSString *uri) {
     return [uri.lowercaseString isEqualToString:@"vitrine:downloads"];
+}
+
+static char kSGDownloaderLocalPlaybackViewKey;
+static char kSGDownloaderLocalPlaybackAgentKey;
+
+static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
+    if (!root || depth > 12) return nil;
+    if ([NSStringFromClass(root.class) containsString:@"NowPlaying_BarPageImpl"]) return root;
+    for (UIView *child in root.subviews) {
+        UIView *found = SGDownloaderFindNowPlayingBar(child, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+@interface SGDownloaderLocalPlayback : NSObject
++ (instancetype)shared;
+- (void)playFile:(NSURL *)file title:(NSString *)title artist:(NSString *)artist album:(NSString *)album;
+@end
+
+@implementation SGDownloaderLocalPlayback {
+    AVPlayer *_player;
+    AVPlayerItem *_item;
+    id _periodicObserver;
+    id _finishedObserver;
+    id _playCommandTarget;
+    id _pauseCommandTarget;
+    id _toggleCommandTarget;
+    UIVisualEffectView *_bar;
+    UILabel *_titleLabel;
+    UILabel *_subtitleLabel;
+    UIButton *_playButton;
+    __weak UIView *_spotifyBar;
+    CGFloat _spotifyBarAlpha;
+    NSString *_trackTitle;
+    NSString *_trackArtist;
+    NSString *_trackAlbum;
+    NSURL *_currentFile;
+}
+
++ (instancetype)shared {
+    static SGDownloaderLocalPlayback *instance;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ instance = [SGDownloaderLocalPlayback new]; });
+    return instance;
+}
+
+- (void)playFile:(NSURL *)file title:(NSString *)title artist:(NSString *)artist album:(NSString *)album {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self playFile:file title:title artist:artist album:album]; });
+        return;
+    }
+    if (!file || ![[NSFileManager defaultManager] fileExistsAtPath:file.path]) return;
+
+    // Spotify's core only accepts Spotify track/context items. Pause it, then play the Vitrine-owned
+    // local audio through AVPlayer while the user continues browsing the same playlist screen.
+    id spotifyPlayer = SGPlayer();
+    if ([spotifyPlayer respondsToSelector:@selector(pause:)]) [(id<SPTPlayer>)spotifyPlayer pause:nil];
+
+    [self stopCurrentItemKeepingBar:YES];
+    _trackTitle = title.length ? title : file.deletingPathExtension.lastPathComponent;
+    _trackArtist = artist ?: @"";
+    _trackAlbum = album ?: @"";
+    _currentFile = file;
+
+    NSError *sessionError = nil;
+    AVAudioSession *session = AVAudioSession.sharedInstance;
+    [session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault options:AVAudioSessionCategoryOptionAllowAirPlay error:&sessionError];
+    if (sessionError) NSLog(@"[VitrineDownloader] Audio session: %@", sessionError.localizedDescription);
+    [session setActive:YES error:nil];
+
+    _item = [AVPlayerItem playerItemWithURL:file];
+    _player = [AVPlayer playerWithPlayerItem:_item];
+    _player.automaticallyWaitsToMinimizeStalling = YES;
+
+    [self installBar];
+    _titleLabel.text = _trackTitle;
+    _subtitleLabel.text = _trackArtist.length ? [NSString stringWithFormat:@"Vitrine Offline · %@", _trackArtist] : @"Vitrine Offline";
+    [_playButton setImage:[UIImage systemImageNamed:@"pause.fill"] forState:UIControlStateNormal];
+    [self updateNowPlayingInfo:0 duration:0 rate:1];
+
+    __weak typeof(self) weakSelf = self;
+    _finishedObserver = [NSNotificationCenter.defaultCenter
+        addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
+        object:_item
+        queue:NSOperationQueue.mainQueue
+        usingBlock:^(__unused NSNotification *note) {
+            [weakSelf.player pause];
+            [weakSelf.playButton setImage:[UIImage systemImageNamed:@"arrow.counterclockwise"] forState:UIControlStateNormal];
+            weakSelf.subtitleLabel.text = @"Finished · Vitrine Offline";
+            [weakSelf updatePlaybackState:0];
+        }];
+
+    _periodicObserver = [_player addPeriodicTimeObserverForInterval:CMTimeMake(1, 1)
+                                                               queue:dispatch_get_main_queue()
+                                                          usingBlock:^(CMTime time) {
+        typeof(self) self = weakSelf;
+        if (!self) return;
+        double elapsed = CMTimeGetSeconds(time);
+        double duration = CMTimeGetSeconds(self.item.duration);
+        [self updateNowPlayingInfo:elapsed duration:isfinite(duration) ? duration : 0 rate:self.player.rate];
+    }];
+
+    [_player play];
+    [self installRemoteCommands];
+    [self updatePlaybackState:1];
+    NSLog(@"[VitrineDownloader] Playing offline file: %@", file.lastPathComponent);
+}
+
+- (void)installBar {
+    UIWindow *window = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
+            if (candidate.isKeyWindow) { window = candidate; break; }
+        }
+        if (window) break;
+    }
+    if (!window) window = UIApplication.sharedApplication.windows.firstObject;
+    if (!window) return;
+
+    UIView *sourceBar = SGDownloaderFindNowPlayingBar(window, 0);
+    if (sourceBar) {
+        if (_spotifyBar != sourceBar) {
+            if (_spotifyBar) _spotifyBar.alpha = _spotifyBarAlpha;
+            _spotifyBar = sourceBar;
+            _spotifyBarAlpha = sourceBar.alpha;
+        }
+        sourceBar.alpha = 0;
+    }
+
+    if (!_bar) {
+        _bar = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+        _bar.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        _bar.clipsToBounds = YES;
+        _bar.layer.cornerRadius = 20;
+        _bar.layer.cornerCurve = kCACornerCurveContinuous;
+        _bar.layer.borderWidth = 1;
+        _bar.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.13].CGColor;
+
+        UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"waveform"]];
+        icon.tintColor = UIColor.systemGreenColor;
+        icon.contentMode = UIViewContentModeScaleAspectFit;
+        icon.translatesAutoresizingMaskIntoConstraints = NO;
+
+        UIStackView *labels = [UIStackView new];
+        labels.axis = UILayoutConstraintAxisVertical;
+        labels.spacing = 2;
+        labels.translatesAutoresizingMaskIntoConstraints = NO;
+
+        _titleLabel = [UILabel new];
+        _titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        _titleLabel.textColor = UIColor.whiteColor;
+        _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+
+        _subtitleLabel = [UILabel new];
+        _subtitleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+        _subtitleLabel.textColor = [UIColor colorWithWhite:1 alpha:0.6];
+        _subtitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+
+        [labels addArrangedSubview:_titleLabel];
+        [labels addArrangedSubview:_subtitleLabel];
+
+        _playButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_playButton setImage:[UIImage systemImageNamed:@"pause.fill"] forState:UIControlStateNormal];
+        _playButton.tintColor = UIColor.whiteColor;
+        _playButton.translatesAutoresizingMaskIntoConstraints = NO;
+        [_playButton addTarget:self action:@selector(togglePlayback) forControlEvents:UIControlEventTouchUpInside];
+
+        UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+        [close setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
+        close.tintColor = [UIColor colorWithWhite:1 alpha:0.65];
+        close.translatesAutoresizingMaskIntoConstraints = NO;
+        [close addTarget:self action:@selector(closePlayback) forControlEvents:UIControlEventTouchUpInside];
+
+        [_bar.contentView addSubview:icon];
+        [_bar.contentView addSubview:labels];
+        [_bar.contentView addSubview:_playButton];
+        [_bar.contentView addSubview:close];
+        [NSLayoutConstraint activateConstraints:@[
+            [icon.leadingAnchor constraintEqualToAnchor:_bar.contentView.leadingAnchor constant:15],
+            [icon.centerYAnchor constraintEqualToAnchor:_bar.contentView.centerYAnchor],
+            [icon.widthAnchor constraintEqualToConstant:25],
+            [icon.heightAnchor constraintEqualToConstant:25],
+            [labels.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:12],
+            [labels.centerYAnchor constraintEqualToAnchor:_bar.contentView.centerYAnchor],
+            [labels.trailingAnchor constraintLessThanOrEqualToAnchor:_playButton.leadingAnchor constant:-8],
+            [_playButton.trailingAnchor constraintEqualToAnchor:close.leadingAnchor constant:-8],
+            [_playButton.centerYAnchor constraintEqualToAnchor:_bar.contentView.centerYAnchor],
+            [_playButton.widthAnchor constraintEqualToConstant:42],
+            [_playButton.heightAnchor constraintEqualToConstant:42],
+            [close.trailingAnchor constraintEqualToAnchor:_bar.contentView.trailingAnchor constant:-12],
+            [close.centerYAnchor constraintEqualToAnchor:_bar.contentView.centerYAnchor],
+            [close.widthAnchor constraintEqualToConstant:30],
+            [close.heightAnchor constraintEqualToConstant:36]
+        ]];
+    }
+
+    CGRect frame;
+    if (sourceBar) {
+        frame = [sourceBar.superview convertRect:sourceBar.frame toView:window];
+        frame.size.height = MAX(58, frame.size.height);
+    } else {
+        CGFloat bottom = window.safeAreaInsets.bottom;
+        frame = CGRectMake(12, window.bounds.size.height - bottom - 72, window.bounds.size.width - 24, 58);
+    }
+    _bar.frame = CGRectIntegral(frame);
+    if (_bar.superview != window) [window addSubview:_bar];
+    [window bringSubviewToFront:_bar];
+}
+
+- (void)installRemoteCommands {
+    MPRemoteCommandCenter *center = MPRemoteCommandCenter.sharedCommandCenter;
+    [self removeRemoteCommands];
+    __weak typeof(self) weakSelf = self;
+    center.playCommand.enabled = YES;
+    center.pauseCommand.enabled = YES;
+    center.togglePlayPauseCommand.enabled = YES;
+    _playCommandTarget = [center.playCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(__unused MPRemoteCommandEvent *event) {
+        [weakSelf.player play];
+        [weakSelf updatePlaybackState:1];
+        [weakSelf.playButton setImage:[UIImage systemImageNamed:@"pause.fill"] forState:UIControlStateNormal];
+        return MPRemoteCommandHandlerStatusSuccess;
+    }];
+    _pauseCommandTarget = [center.pauseCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(__unused MPRemoteCommandEvent *event) {
+        [weakSelf.player pause];
+        [weakSelf updatePlaybackState:0];
+        [weakSelf.playButton setImage:[UIImage systemImageNamed:@"play.fill"] forState:UIControlStateNormal];
+        return MPRemoteCommandHandlerStatusSuccess;
+    }];
+    _toggleCommandTarget = [center.togglePlayPauseCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(__unused MPRemoteCommandEvent *event) {
+        [weakSelf togglePlayback];
+        return MPRemoteCommandHandlerStatusSuccess;
+    }];
+}
+
+- (void)removeRemoteCommands {
+    MPRemoteCommandCenter *center = MPRemoteCommandCenter.sharedCommandCenter;
+    if (_playCommandTarget) [center.playCommand removeTarget:_playCommandTarget];
+    if (_pauseCommandTarget) [center.pauseCommand removeTarget:_pauseCommandTarget];
+    if (_toggleCommandTarget) [center.togglePlayPauseCommand removeTarget:_toggleCommandTarget];
+    _playCommandTarget = nil;
+    _pauseCommandTarget = nil;
+    _toggleCommandTarget = nil;
+}
+
+- (void)updateNowPlayingInfo:(double)elapsed duration:(double)duration rate:(float)rate {
+    NSMutableDictionary *info = [NSMutableDictionary dictionary];
+    info[MPMediaItemPropertyTitle] = _trackTitle ?: @"Downloaded track";
+    if (_trackArtist.length) info[MPMediaItemPropertyArtist] = _trackArtist;
+    if (_trackAlbum.length) info[MPMediaItemPropertyAlbumTitle] = _trackAlbum;
+    if (duration > 0) info[MPMediaItemPropertyPlaybackDuration] = @(duration);
+    info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @(MAX(0, elapsed));
+    info[MPNowPlayingInfoPropertyPlaybackRate] = @(rate);
+    MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = info;
+}
+
+- (void)updatePlaybackState:(double)rate {
+    MPNowPlayingInfoCenter.defaultCenter.playbackState = rate > 0 ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
+}
+
+- (void)togglePlayback {
+    if (!_player) return;
+    if (_player.rate > 0) {
+        [_player pause];
+        [_playButton setImage:[UIImage systemImageNamed:@"play.fill"] forState:UIControlStateNormal];
+        [self updatePlaybackState:0];
+    } else {
+        double duration = CMTimeGetSeconds(_item.duration);
+        double elapsed = CMTimeGetSeconds(_player.currentTime);
+        if (duration > 0 && elapsed >= duration - 0.25) [_player seekToTime:kCMTimeZero];
+        [_player play];
+        [_playButton setImage:[UIImage systemImageNamed:@"pause.fill"] forState:UIControlStateNormal];
+        [self updatePlaybackState:1];
+    }
+}
+
+- (void)closePlayback {
+    [self stopCurrentItemKeepingBar:NO];
+    if (_spotifyBar) _spotifyBar.alpha = _spotifyBarAlpha;
+    _spotifyBar = nil;
+    _bar = nil;
+}
+
+- (void)stopCurrentItemKeepingBar:(BOOL)keepBar {
+    if (_player) [_player pause];
+    if (_periodicObserver && _player) [_player removeTimeObserver:_periodicObserver];
+    _periodicObserver = nil;
+    if (_finishedObserver) [NSNotificationCenter.defaultCenter removeObserver:_finishedObserver];
+    _finishedObserver = nil;
+    if (_item) {
+        @try { [_item removeObserver:self forKeyPath:@"status"]; } @catch (__unused NSException *exception) {}
+    }
+    _item = nil;
+    _player = nil;
+    [self removeRemoteCommands];
+    MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = nil;
+    [self updatePlaybackState:0];
+    if (!keepBar) [_bar removeFromSuperview];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSKeyValueChangeKey,id> *)change context:(void *)context {
+    if ([keyPath isEqualToString:@"status"] && object == _item) {
+        if (_item.status == AVPlayerItemStatusFailed) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.subtitleLabel.text = self.item.error.localizedDescription ?: @"This audio format could not be played on this iOS version.";
+                [self.playButton setImage:[UIImage systemImageNamed:@"exclamationmark.triangle.fill"] forState:UIControlStateNormal];
+                [self updatePlaybackState:0];
+            });
+        }
+        return;
+    }
+    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+}
+
+@end
+
+@interface SGDownloaderOfflineTapAgent : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UIView *cell;
+@end
+
+@implementation SGDownloaderOfflineTapAgent
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    UIView *cell = self.cell;
+    NSString *uri = SGDownloaderTrackURIForView(cell);
+    if (!uri.length || ![[SGDownloaderBridge shared] isTrackDownloadedURI:uri]) return NO;
+    cell.userInteractionEnabled = YES;
+    return YES;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    for (UIView *view = touch.view; view && view != self.cell; view = view.superview) {
+        if ([view isKindOfClass:UIControl.class]) return NO;
+    }
+    return YES;
+}
+
+- (void)tap:(UITapGestureRecognizer *)gesture {
+    UIView *cell = self.cell;
+    if (!cell) return;
+    NSString *uri = SGDownloaderTrackURIForView(cell);
+    NSURL *file = uri.length ? [[SGDownloaderBridge shared] localFileURLForTrackURI:uri] : nil;
+    if (!file) return;
+
+    __block NSMutableArray<NSString *> *labels = [NSMutableArray array];
+    SGForEachView(cell, ^(UIView *view) {
+        if (![view isKindOfClass:UILabel.class]) return;
+        NSString *text = ((UILabel *)view).text;
+        if (text.length) [labels addObject:text];
+    });
+    NSString *title = labels.firstObject ?: file.deletingPathExtension.lastPathComponent;
+    NSString *artist = labels.count > 1 ? labels[1] : @"";
+    NSString *album = @"";
+    [[SGDownloaderLocalPlayback shared] playFile:file title:title artist:artist album:album];
+}
+@end
+
+void SGDownloaderAttachOfflinePlaybackToCell(UIView *cell) {
+    if (!cell) return;
+    NSString *uri = SGDownloaderTrackURIForView(cell);
+    if (!uri.length || ![[SGDownloaderBridge shared] isTrackDownloadedURI:uri]) return;
+    cell.userInteractionEnabled = YES;
+    static char kOfflineAgentKey;
+    SGDownloaderOfflineTapAgent *agent = objc_getAssociatedObject(cell, &kOfflineAgentKey);
+    if (agent) return;
+    agent = [SGDownloaderOfflineTapAgent new];
+    agent.cell = cell;
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:agent action:@selector(tap:)];
+    tap.cancelsTouchesInView = YES;
+    tap.delaysTouchesBegan = NO;
+    tap.delegate = agent;
+    objc_setAssociatedObject(tap, &kSGDownloaderLocalPlaybackAgentKey, agent, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(cell, &kOfflineAgentKey, agent, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(cell, &kSGDownloaderLocalPlaybackViewKey, tap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [cell addGestureRecognizer:tap];
 }
 
 static char kSGDownloaderDownloadedBadgeKey;
