@@ -19,6 +19,7 @@ public final class SGDownloaderBridge: NSObject {
     private static let playlistProviderKey = "vitrine.downloader.playlistProvider"
     private static let qualityKey = "vitrine.downloader.quality"
     private static let trackIndexKey = "vitrine.downloader.track-index.v1"
+    private static let activeLosslessProvidersKey = "vitrine.downloader.active-lossless-providers.v1"
 
     private var manager: ExtensionManager?
     private var repository: ExtensionRepository?
@@ -107,7 +108,11 @@ public final class SGDownloaderBridge: NSObject {
         let providerCache = dirs.cache.appendingPathComponent("RequiredProviders", isDirectory: true)
         try FileManager.default.createDirectory(at: providerCache, withIntermediateDirectories: true, attributes: nil)
         let nativeProviderRepository = try ExtensionRepository(manager: nativeManager, cacheDirectory: providerCache.path)
-        try nativeProviderRepository.setRegistryUrl(url: Self.providerRegistryURL)
+        do {
+            try nativeProviderRepository.setRegistryUrl(url: Self.providerRegistryURL)
+        } catch {
+            NSLog("[VitrineDownloader] Provider registry is temporarily unavailable: %@", error.localizedDescription)
+        }
         let savedURL = UserDefaults.standard.string(forKey: "vitrine.downloader.repository") ?? ""
         let currentURL = (try? nativeRepository.registryUrl()) ?? ""
         if currentURL.isEmpty && !savedURL.isEmpty {
@@ -184,9 +189,6 @@ public final class SGDownloaderBridge: NSObject {
     }
 
     private func prepareProvider(_ id: String, manager: ExtensionManager) throws {
-        guard let providerRepository else {
-            throw error("The provider registry is unavailable.")
-        }
         let entries = try installedEntries(manager)
         if let entry = entries.first(where: {
             let value = (($0["id"] as? String) ?? ($0["name"] as? String) ?? "")
@@ -201,6 +203,9 @@ public final class SGDownloaderBridge: NSObject {
             return
         }
 
+        guard let providerRepository else {
+            throw error("The provider registry is unavailable; missing extension \(id) cannot be installed.")
+        }
         let package = try providerRepository.download(extensionId: id, destinationDirectory: sourceDir)
         let installedJSON = try manager.install(packagePath: package)
         guard let data = installedJSON.data(using: .utf8),
@@ -246,8 +251,11 @@ public final class SGDownloaderBridge: NSObject {
             throw self.error("No lossless download provider is ready. \(detail)")
         }
 
-        let preferred = selectedProvider(forPlaylist: forPlaylist)
-        let ordered = ([preferred] + available.filter { $0 != preferred }).filter { available.contains($0) }
+        let preferenceKey = forPlaylist ? Self.playlistProviderKey : Self.singleProviderKey
+        let requested = UserDefaults.standard.string(forKey: preferenceKey) ?? "tidal-web"
+        let preferred = available.contains(requested) ? requested : available[0]
+        UserDefaults.standard.set(available, forKey: Self.activeLosslessProvidersKey)
+        let ordered = [preferred] + available.filter { $0 != preferred }
         try manager.setProviderPriority(kind: "download", ids: ordered)
         try manager.setProviderPriority(kind: "metadata", ids: [Self.requiredMetadataProviderID])
         NSLog("[VitrineDownloader] %@ lossless provider order: %@",
@@ -257,7 +265,9 @@ public final class SGDownloaderBridge: NSObject {
     private func selectedProvider(forPlaylist: Bool) -> String {
         let key = forPlaylist ? Self.playlistProviderKey : Self.singleProviderKey
         let value = UserDefaults.standard.string(forKey: key) ?? "tidal-web"
-        return ["tidal-web", "deezer"].contains(value) ? value : "tidal-web"
+        let valid = ["tidal-web", "deezer"].contains(value) ? value : "tidal-web"
+        let active = UserDefaults.standard.stringArray(forKey: Self.activeLosslessProvidersKey) ?? []
+        return active.contains(valid) ? valid : (active.first ?? valid)
     }
 
     private func selectedQuality() -> String {
@@ -530,7 +540,11 @@ public final class SGDownloaderBridge: NSObject {
             do {
                 try self.start()
                 guard let manager = self.manager, let repository = self.repository else { throw self.error("Extension manager is unavailable.") }
-                try self.ensureRequiredProviders(manager: manager)
+                do {
+                    try self.ensureRequiredProviders(manager: manager)
+                } catch {
+                    NSLog("[VitrineDownloader] Provider setup warning while opening Extensions: %@", error.localizedDescription)
+                }
                 let installed = try manager.installed()
                 let url = (try? repository.registryUrl()) ?? ""
                 let catalog = url.isEmpty ? "[]" : try repository.extensions(forceRefresh: false)
@@ -1184,6 +1198,7 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     onSelect(identifier)
                     self.setStatus("\(label) selected.")
+                    self.renderCurrentTab()
                 }, for: .touchUpInside)
                 row.addArrangedSubview(option)
             }
