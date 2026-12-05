@@ -22,6 +22,7 @@
 #import "Navbar.h"
 #import "Shared/Navigation/Links.h"
 #import "Shared/Navigation/TabIcons.h"
+#import "Shared/Downloader/Downloader.h"
 #import <objc/message.h>
 
 static const CGFloat kIconSize = 24;
@@ -146,6 +147,10 @@ static UIView *iconView(NSDictionary *entry) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kTabPush + 0.05) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         SGRRefreshTabBar();
     });
+    if (SGDownloaderIsDownloadsTabURI(self.uri)) {
+        SGDownloaderOpenDownloadsTabFromView(self);
+        return;
+    }
     NSURL *url = SGRNavbarTabURL(self.uri);
     NSString *via = nil;
     SGLinkRoute route = SGSpotifyURIRoute(url, &via);

@@ -22,6 +22,7 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Playlist.h"
+#import "Shared/Downloader/Downloader.h"
 
 // Under the text rather than the whole row, as the Music app draws it; the trailing end clears the page margin.
 static const CGFloat kHairline = 0.5, kHairlineGap = 12;
@@ -115,6 +116,8 @@ static BOOL applyRow(UIView *cell) {
     });
 
     applyHairline(row, leading);
+    SGDownloaderApplyDownloadedTrackBadge(row, cell);
+    SGDownloaderAttachOfflinePlaybackToCell(cell);
     return YES;
 }
 

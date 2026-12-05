@@ -1,0 +1,104 @@
+name: Validate SpotiFLAC downloader integration
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.gitmodules'
+      - 'vendor/spotiflac-engine'
+      - 'scripts/build-downloader-engine.sh'
+      - 'tweak/**'
+      - '.github/workflows/downloader-engine.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: spotiflac-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  THEOS: ${{ github.workspace }}/theos
+
+jobs:
+  windows-self-hosted-rust-check:
+    name: Windows self-hosted Rust check
+    runs-on: [self-hosted, windows, x64]
+    steps:
+      - name: Enable Git long paths on Windows
+        shell: powershell
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Install pinned Rust toolchain
+        shell: powershell
+        run: rustup toolchain install 1.99.0 --profile minimal
+
+      - name: Compile SpotiFLAC mobile crate for Windows
+        shell: powershell
+        working-directory: vendor/spotiflac-engine/rust_backend
+        run: cargo +1.99.0 check --locked -p spotiflac-mobile
+
+  build-ios-engine-and-tweak:
+    # Intel avoids the macos-latest ARM runner pool that has been failing to provision.
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - uses: actions/checkout@v5
+        with:
+          repository: theos/theos
+          path: theos
+          submodules: recursive
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.6'
+
+      - name: Install build tools
+        run: |
+          brew install make dpkg ldid llvm
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install 1.99.0 --profile minimal
+          rustup target add --toolchain 1.99.0 aarch64-apple-ios
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: vendor/spotiflac-engine/rust_backend/target
+          key: ${{ runner.os }}-spotiflac-ios-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-spotiflac-ios-
+
+      - name: Build SpotiFLAC iOS Rust library and UniFFI bindings
+        run: ./scripts/build-downloader-engine.sh
+
+      # Save immediately after the expensive Rust build. A later Theos link failure must not discard this cache.
+      - name: Save SpotiFLAC iOS Rust build cache
+        uses: actions/cache/save@v4
+        with:
+          path: vendor/spotiflac-engine/rust_backend/target
+          key: ${{ runner.os }}-spotiflac-ios-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
+
+      # SGFlagList.m is intentionally generated from the supplied decrypted IPA and gitignored.
+      # This validation job has no IPA, so an empty CI-only table lets the linker validate the tweak sources.
+      - name: Provide CI-only feature flag table
+        run: |
+          cat > tweak/Sources/Shared/Flags/SGFlagList.m <<'EOF'
+          #import "Flags.h"
+          const SGFlagDef SGFlagTable[] = {
+              { "ci.validation.placeholder", SGFlagUnknown, 0, 0, 0 },
+          };
+          const NSUInteger SGFlagCount = 0;
+          EOF
+
+      - name: Compile Vitrine tweak with downloader linked
+        run: gmake -C tweak clean package SG_DRIVER=0
