@@ -304,7 +304,10 @@ static void installVitrinePlaylistDownload(UIView *row) {
     if (!playlistHeaderOf(cell)) return;
     UIView *row = SGFindIdentifier(cell, @"Encore.ListRow", NULL)
         ?: SGFindIdentifier(cell, @"Track.Row", NULL);
-    if (row) SGDownloaderApplyDownloadedTrackBadge(row, cell);
+    if (row) {
+        SGDownloaderApplyDownloadedTrackBadge(row, cell);
+        SGDownloaderAttachOfflinePlaybackToCell(cell);
+    }
 }
 
 - (UICollectionViewLayoutAttributes *)preferredLayoutAttributesFittingAttributes:(UICollectionViewLayoutAttributes *)attributes {
