@@ -215,6 +215,12 @@ public final class SGDownloaderBridge: NSObject {
                 throw self.error("Could not prepare required provider \(requiredID): \(error.localizedDescription)")
             }
         }
+
+        // Installing an extension does not make it part of the strategy's selection order.
+        // The engine only tries download extensions listed in this priority array.
+        try manager.setProviderPriority(kind: "download", ids: ["ytmusic-spotiflac"])
+        try manager.setProviderPriority(kind: "metadata", ids: ["spotify-web"])
+        NSLog("[VitrineDownloader] Provider order set: YouTube Music downloads, Spotify metadata")
     }
 
     private func actionableDownloadError(_ message: String) -> String {
@@ -224,7 +230,22 @@ public final class SGDownloaderBridge: NSObject {
         return message
     }
 
-    private func enqueue(_ track: [String: Any], manager: ExtensionManager, itemID suppliedItemID: String? = nil) {
+    private func emitProgress(
+        _ message: String,
+        success: Bool = false,
+        finished: Bool = false,
+        to handler: ((String?, Bool, Bool) -> Void)?
+    ) {
+        guard let handler else { return }
+        DispatchQueue.main.async { handler(message, success, finished) }
+    }
+
+    private func enqueue(
+        _ track: [String: Any],
+        manager: ExtensionManager,
+        itemID suppliedItemID: String? = nil,
+        progress: ((String?, Bool, Bool) -> Void)? = nil
+    ) {
         let itemID = suppliedItemID ?? UUID().uuidString
         let rawID = (track["spotify_id"] as? String) ?? (track["spotify_uri"] as? String) ?? (track["id"] as? String) ?? ""
         guard let spotifyID = spotifyTrackID(rawID) else {
@@ -240,9 +261,11 @@ public final class SGDownloaderBridge: NSObject {
         let album = (track["album_name"] as? String) ?? ""
         let cover = (track["cover_url"] as? String) ?? ""
         let duration = (track["duration_ms"] as? NSNumber)?.int64Value ?? 0
-        update(itemID, title, "Queued", "Waiting for an available extension…")
+        update(itemID, title, "Queued", "Waiting for the YouTube Music download extension…")
+        emitProgress("Queued · YouTube Music extension selected", to: progress)
         downloadQueue.async {
-            self.update(itemID, title, "Downloading", "Resolving an installed provider…")
+            self.update(itemID, title, "Downloading", "Downloading with YouTube Music extension…")
+            self.emitProgress("Downloading with YouTube Music extension…", to: progress)
             let request: [String: Any] = [
                 "spotify_id": spotifyID, "track_name": title, "artist_name": artist,
                 "album_name": album, "cover_url": cover, "duration_ms": duration,
@@ -256,34 +279,62 @@ public final class SGDownloaderBridge: NSObject {
                 let resultData = raw.data(using: .utf8) ?? Data()
                 let result = (try? JSONSerialization.jsonObject(with: resultData)) as? [String: Any]
                 let ok = result?["success"] as? Bool ?? false
-                let detail = (result?["file_path"] as? String) ?? (result?["path"] as? String)
-                    ?? (result?["message"] as? String) ?? (result?["error"] as? String) ?? raw
-                self.update(itemID, title, ok ? "Completed" : "Failed", detail)
+                let savedPath = (result?["file_path"] as? String) ?? (result?["path"] as? String) ?? ""
+                let savedURL = savedPath.hasPrefix("file://")
+                    ? URL(string: savedPath)
+                    : (savedPath.isEmpty ? nil : URL(fileURLWithPath: savedPath))
+                let fileExists = savedURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+
+                if ok && fileExists, let savedURL {
+                    let detail = "Saved to Vitrine Downloads · \(savedURL.lastPathComponent)"
+                    self.update(itemID, title, "Completed", detail)
+                    self.emitProgress("Downloaded · \(savedURL.lastPathComponent)", success: true, finished: true, to: progress)
+                } else {
+                    let message = (result?["error"] as? String)
+                        ?? (result?["message"] as? String)
+                        ?? (ok ? "The engine reported success but no audio file was found in Vitrine Downloads. Path: \(savedPath)" : raw)
+                    self.update(itemID, title, "Failed", message)
+                    self.emitProgress("Failed · \(message)", success: false, finished: true, to: progress)
+                }
             } catch {
                 self.update(itemID, title, "Failed", error.localizedDescription)
+                self.emitProgress("Failed · \(error.localizedDescription)", success: false, finished: true, to: progress)
             }
         }
     }
 
-    @objc(queueTrackWithURI:title:artist:album:durationMs:)
-    public func queueTrack(uri: String, title: String, artist: String, album: String, durationMs: Int64) {
+    @objc(queueTrackWithURI:title:artist:album:durationMs:progress:)
+    public func queueTrack(
+        uri: String,
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Int64,
+        progress: @escaping (String?, Bool, Bool) -> Void
+    ) {
         engineQueue.async {
             let activityID = UUID().uuidString
+            self.update(activityID, title, "Preparing", "Checking installed download extensions…")
+            self.emitProgress("Preparing download extensions…", to: progress)
             do {
                 try self.start()
                 guard let manager = self.manager, let id = self.spotifyTrackID(uri) else {
-                    self.update(activityID, title, "Failed", "No Spotify track is currently playing.")
+                    let message = "No Spotify track is currently playing."
+                    self.update(activityID, title, "Failed", message)
+                    self.emitProgress(message, success: false, finished: true, to: progress)
                     return
                 }
-                self.update(activityID, title, "Preparing", "Checking Spotify resolver and download provider…")
                 try self.ensureRequiredProviders(manager: manager)
                 self.enqueue(
                     ["spotify_id": id, "name": title, "artists": artist, "album_name": album, "duration_ms": durationMs],
                     manager: manager,
-                    itemID: activityID
+                    itemID: activityID,
+                    progress: progress
                 )
             } catch {
-                self.update(activityID, title, "Failed", self.actionableDownloadError(error.localizedDescription))
+                let message = self.actionableDownloadError(error.localizedDescription)
+                self.update(activityID, title, "Failed", message)
+                self.emitProgress("Failed · \(message)", success: false, finished: true, to: progress)
             }
         }
     }
