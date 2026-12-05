@@ -537,7 +537,9 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
     for (UIView *view = touch.view; view && view != self.cell; view = view.superview) {
-        if ([view isKindOfClass:UIControl.class]) return NO;
+        NSString *className = NSStringFromClass(view.class);
+        NSString *identifier = view.accessibilityIdentifier ?: @"";
+        if ([className containsString:@"ContextMenuButton"] || [identifier containsString:@"ContextMenuButton"]) return NO;
     }
     return YES;
 }
@@ -567,6 +569,9 @@ void SGDownloaderAttachOfflinePlaybackToCell(UIView *cell) {
     NSString *uri = SGDownloaderTrackURIForView(cell);
     if (!uri.length || ![[SGDownloaderBridge shared] isTrackDownloadedURI:uri]) return;
     cell.userInteractionEnabled = YES;
+    UIView *row = SGDownloaderFindByIdentifier(cell, @"Encore.ListRow", NULL)
+        ?: SGDownloaderFindByIdentifier(cell, @"Track.Row", NULL);
+    row.userInteractionEnabled = YES;
     static char kOfflineAgentKey;
     SGDownloaderOfflineTapAgent *agent = objc_getAssociatedObject(cell, &kOfflineAgentKey);
     if (agent) return;
