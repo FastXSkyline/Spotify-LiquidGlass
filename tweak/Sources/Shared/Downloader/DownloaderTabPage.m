@@ -298,8 +298,8 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
         typeof(self) self = weakSelf;
         if (!self) return;
         double elapsed = CMTimeGetSeconds(time);
-        double duration = CMTimeGetSeconds(self.item.duration);
-        [self updateNowPlayingInfo:elapsed duration:isfinite(duration) ? duration : 0 rate:self.player.rate];
+        double duration = CMTimeGetSeconds(self->_item.duration);
+        [self updateNowPlayingInfo:elapsed duration:isfinite(duration) ? duration : 0 rate:self->_player.rate];
     }];
 
     [_player play];
@@ -418,15 +418,19 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
     center.pauseCommand.enabled = YES;
     center.togglePlayPauseCommand.enabled = YES;
     _playCommandTarget = [center.playCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(__unused MPRemoteCommandEvent *event) {
-        [weakSelf.player play];
-        [weakSelf updatePlaybackState:1];
-        [weakSelf.playButton setImage:[UIImage systemImageNamed:@"pause.fill"] forState:UIControlStateNormal];
+        SGDownloaderLocalPlayback *strongSelf = weakSelf;
+        if (!strongSelf) return MPRemoteCommandHandlerStatusCommandFailed;
+        [strongSelf->_player play];
+        [strongSelf updatePlaybackState:1];
+        [strongSelf->_playButton setImage:[UIImage systemImageNamed:@"pause.fill"] forState:UIControlStateNormal];
         return MPRemoteCommandHandlerStatusSuccess;
     }];
     _pauseCommandTarget = [center.pauseCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(__unused MPRemoteCommandEvent *event) {
-        [weakSelf.player pause];
-        [weakSelf updatePlaybackState:0];
-        [weakSelf.playButton setImage:[UIImage systemImageNamed:@"play.fill"] forState:UIControlStateNormal];
+        SGDownloaderLocalPlayback *strongSelf = weakSelf;
+        if (!strongSelf) return MPRemoteCommandHandlerStatusCommandFailed;
+        [strongSelf->_player pause];
+        [strongSelf updatePlaybackState:0];
+        [strongSelf->_playButton setImage:[UIImage systemImageNamed:@"play.fill"] forState:UIControlStateNormal];
         return MPRemoteCommandHandlerStatusSuccess;
     }];
     _toggleCommandTarget = [center.togglePlayPauseCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(__unused MPRemoteCommandEvent *event) {
