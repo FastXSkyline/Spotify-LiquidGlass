@@ -272,7 +272,7 @@ public final class SGDownloaderBridge: NSObject {
 
     private func selectedQuality() -> String {
         let value = UserDefaults.standard.string(forKey: Self.qualityKey) ?? "HI_RES_LOSSLESS"
-        return ["HI_RES_LOSSLESS", "LOSSLESS", "HIGH"].contains(value) ? value : "HI_RES_LOSSLESS"
+        return ["HI_RES_LOSSLESS", "LOSSLESS"].contains(value) ? value : "HI_RES_LOSSLESS"
     }
 
     private func providerDisplayName(_ id: String) -> String {
@@ -1016,14 +1016,13 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
             subtitle: "The selected service returns its best compatible source tier. Actual bit depth and sample rate depend on the recording.",
             choices: [
                 ("HI_RES_LOSSLESS", "Hi-Res FLAC"),
-                ("LOSSLESS", "Lossless FLAC"),
-                ("HIGH", "High")
+                ("LOSSLESS", "Lossless FLAC")
             ],
             selected: quality
         ) { [weak self] value in
             self?.saveChoice(self?.qualityKey ?? "", value: value, message: "Quality preference saved.")
         })
-        content.addArrangedSubview(card("What these settings mean", "Hi-Res FLAC: up to 24-bit where supported. Lossless FLAC: standard lossless. High: the service's high-quality tier; when using a FLAC-only extension, it remains lossless.") { _ in })
+        content.addArrangedSubview(card("What these settings mean", "Hi-Res FLAC requests the highest available lossless tier. TIDAL falls back only to standard lossless when a track has no Hi-Res source. Deezer returns its best available FLAC tier. Actual bit depth and sample rate depend on the source recording.") { _ in })
     }
 
     private func renderPlaylistTab() {
