@@ -37,6 +37,14 @@ private final class SGDownloaderVerificationSession: NSObject, ASWebAuthenticati
         }
     }
 
+    func cancel() {
+        DispatchQueue.main.async {
+            let session = self.activeSession
+            self.activeSession = nil
+            session?.cancel()
+        }
+    }
+
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let active = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
@@ -418,6 +426,7 @@ public final class SGDownloaderBridge: NSObject {
         }
 
         guard semaphore.wait(timeout: .now() + 180) == .success else {
+            SGDownloaderVerificationSession.shared.cancel()
             throw error("\(providerDisplayName(providerID)) verification timed out. Complete the security check and try again.")
         }
 
