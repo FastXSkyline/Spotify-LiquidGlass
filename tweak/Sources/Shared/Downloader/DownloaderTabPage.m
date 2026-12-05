@@ -232,6 +232,7 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
     NSString *_trackArtist;
     NSString *_trackAlbum;
     NSURL *_currentFile;
+    BOOL _resumeSpotifyOnClose;
 }
 
 + (instancetype)shared {
@@ -251,6 +252,7 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
     // Spotify's core only accepts Spotify track/context items. Pause it, then play the Vitrine-owned
     // local audio through AVPlayer while the user continues browsing the same playlist screen.
     id spotifyPlayer = SGPlayer();
+    if (!_player) _resumeSpotifyOnClose = SGPlayerState().isPlaying;
     if ([spotifyPlayer respondsToSelector:@selector(pause:)]) [(id<SPTPlayer>)spotifyPlayer pause:nil];
 
     [self stopCurrentItemKeepingBar:YES];
@@ -266,6 +268,7 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
     [session setActive:YES error:nil];
 
     _item = [AVPlayerItem playerItemWithURL:file];
+    [_item addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionNew context:NULL];
     _player = [AVPlayer playerWithPlayerItem:_item];
     _player.automaticallyWaitsToMinimizeStalling = YES;
 
@@ -281,10 +284,12 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
         object:_item
         queue:NSOperationQueue.mainQueue
         usingBlock:^(__unused NSNotification *note) {
-            [weakSelf.player pause];
-            [weakSelf.playButton setImage:[UIImage systemImageNamed:@"arrow.counterclockwise"] forState:UIControlStateNormal];
-            weakSelf.subtitleLabel.text = @"Finished · Vitrine Offline";
-            [weakSelf updatePlaybackState:0];
+            SGDownloaderLocalPlayback *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf->_player pause];
+            [strongSelf->_playButton setImage:[UIImage systemImageNamed:@"arrow.counterclockwise"] forState:UIControlStateNormal];
+            strongSelf->_subtitleLabel.text = @"Finished · Vitrine Offline";
+            [strongSelf updatePlaybackState:0];
         }];
 
     _periodicObserver = [_player addPeriodicTimeObserverForInterval:CMTimeMake(1, 1)
@@ -476,6 +481,11 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
     if (_spotifyBar) _spotifyBar.alpha = _spotifyBarAlpha;
     _spotifyBar = nil;
     _bar = nil;
+    id spotifyPlayer = SGPlayer();
+    if (_resumeSpotifyOnClose && [spotifyPlayer respondsToSelector:@selector(resume:)]) {
+        [(id<SPTPlayer>)spotifyPlayer resume:nil];
+    }
+    _resumeSpotifyOnClose = NO;
 }
 
 - (void)stopCurrentItemKeepingBar:(BOOL)keepBar {
@@ -499,8 +509,9 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
     if ([keyPath isEqualToString:@"status"] && object == _item) {
         if (_item.status == AVPlayerItemStatusFailed) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                self.subtitleLabel.text = self.item.error.localizedDescription ?: @"This audio format could not be played on this iOS version.";
-                [self.playButton setImage:[UIImage systemImageNamed:@"exclamationmark.triangle.fill"] forState:UIControlStateNormal];
+                NSString *message = self->_item.error.localizedDescription ?: @"This audio format could not be played on this iOS version.";
+                self->_subtitleLabel.text = message;
+                [self->_playButton setImage:[UIImage systemImageNamed:@"exclamationmark.triangle.fill"] forState:UIControlStateNormal];
                 [self updatePlaybackState:0];
             });
         }
