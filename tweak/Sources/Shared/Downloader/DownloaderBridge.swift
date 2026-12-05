@@ -270,7 +270,8 @@ public final class SGDownloaderBridge: NSObject {
                 "spotify_id": spotifyID, "track_name": title, "artist_name": artist,
                 "album_name": album, "cover_url": cover, "duration_ms": duration,
                 "output_dir": self.downloadDir, "item_id": itemID,
-                "quality": "flac_best_available", "embed_metadata": true,
+                // YouTube Music advertises the "best" quality (Opus/M4A), not lossless FLAC.
+                "quality": "best", "embed_metadata": true,
                 "use_extensions": true, "use_fallback": true, "network_concurrency_limit": 2
             ]
             do {
