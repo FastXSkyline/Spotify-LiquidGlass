@@ -30,7 +30,7 @@ spotifyglass_CFLAGS := -fobjc-arc -ISources -DSG_VERSION=\"$(SG_VERSION)\"
 # SG_DRIVER=1 for those, and every other build (make release, the release workflow's .deb) leaves it out.
 SG_DRIVER ?= 0
 spotifyglass_CFLAGS += -DSG_DRIVER=$(SG_DRIVER)
-spotifyglass_FRAMEWORKS := UIKit QuartzCore UniformTypeIdentifiers MediaPlayer CoreImage AudioToolbox AVFoundation CoreHaptics Accelerate CoreMotion CoreML CoreText OSLog
+spotifyglass_FRAMEWORKS := UIKit QuartzCore UniformTypeIdentifiers MediaPlayer CoreImage AudioToolbox AVFoundation AuthenticationServices CoreHaptics Accelerate CoreMotion CoreML CoreText OSLog
 # zlib unpacks KuGou's KRC lyrics (Shared/LyricsSources/KuGou.m).
 spotifyglass_LIBRARIES := z
 # Runtime swizzling instead of Substrate so the dylib has no extra dependency inside the IPA.
@@ -41,17 +41,31 @@ spotifyglass_LOGOS_DEFAULT_GENERATOR := internal
 # vendor/audio/build/ios/, which `clean` leaves alone and later builds only update. Listed as an object file
 # it is a prerequisite of the link and linked in; only the two files using it see its headers.
 SG_AUDIO := ../vendor/audio
+SG_SPOTIFLAC_ROOT := ../vendor/spotiflac-engine/rust_backend
+SG_SPOTIFLAC_TARGET := $(SG_SPOTIFLAC_ROOT)/target
+SG_SPOTIFLAC_LIBRARY := $(SG_SPOTIFLAC_TARGET)/aarch64-apple-ios/release/libspotiflac_mobile.a
+SG_SPOTIFLAC_SWIFT := $(SG_SPOTIFLAC_TARGET)/ios/SpotiFLACBackend.swift
+SG_SPOTIFLAC_HEADERS := $(SG_SPOTIFLAC_TARGET)/ios/headers
 spotifyglass_OBJ_FILES := $(SG_AUDIO)/build/ios/libsgaudio.a
+spotifyglass_OBJ_FILES += $(SG_SPOTIFLAC_LIBRARY)
+spotifyglass_FILES += $(SG_SPOTIFLAC_SWIFT)
+spotifyglass_CFLAGS += -I$(SG_SPOTIFLAC_HEADERS)
+ADDITIONAL_SWIFTFLAGS += -I$(SG_SPOTIFLAC_HEADERS)
+spotifyglass_FRAMEWORKS += Security CoreFoundation
+ADDITIONAL_LDFLAGS += -lc++
 Sources/Shared/AudioEffects/SGDSPCrossfeed.m_CFLAGS := -isystem $(SG_AUDIO)/libbs2b
 Sources/Shared/AudioEffects/SGDSPLiveprog.m_CFLAGS := -isystem $(SG_AUDIO)/wdl/eel2
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
 # The library is brought up to date before the tweak's instance builds, so the link finds it current.
-spotifyglass.all.tweak.variables: sg-audio
-.PHONY: sg-audio
+spotifyglass.all.tweak.variables: sg-audio sg-spotiflac
+.PHONY: sg-audio sg-spotiflac
 sg-audio:
 	@$(MAKE) --no-print-directory -C $(SG_AUDIO) PLATFORM=ios
+
+sg-spotiflac:
+	@../scripts/build-downloader-engine.sh
 
 # The layers of Sources/ stay apart (scripts/check-layers.sh): an import across them fails the build.
 # A copy of tweak/ made without the scripts beside it builds unchecked.

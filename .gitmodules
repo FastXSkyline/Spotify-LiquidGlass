@@ -1,0 +1,3 @@
+[submodule "vendor/spotiflac-engine"]
+	path = vendor/spotiflac-engine
+	url = https://github.com/spotiflac-app/spotiflac.git

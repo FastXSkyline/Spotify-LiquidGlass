@@ -15,6 +15,9 @@
 // it, so a hidden cover leaves the room it was counted for. collapseCover() takes that room back.
 #import "Core/SGCore.h"
 #import "Playlist.h"
+#import "Shared/Downloader/Downloader.h"
+
+static void installVitrinePlaylistDownload(UIView *row);
 
 @interface NSObject (SGPlaylistHeader)
 - (NSLayoutConstraint *)headerViewHeightConstraint;
@@ -222,9 +225,66 @@ static void applyBackdrop(UIView *layout) {
 %hook UIStackView
 - (void)layoutSubviews {
     %orig;
-    if ([self.accessibilityIdentifier isEqualToString:@"HeaderActionsRow"] && anyButtonSwitch() && playlistHeaderOf(self)) applyActions(self);
+    if ([self.accessibilityIdentifier isEqualToString:@"HeaderActionsRow"] && playlistHeaderOf(self)) {
+        if (anyButtonSwitch()) applyActions(self);
+        installVitrinePlaylistDownload(self);
+    }
 }
 %end
+
+static char kVitrinePlaylistDownloadTargetKey;
+static char kVitrinePlaylistDownloadInstalledKey;
+
+@interface SGNativePlaylistDownloadTarget : NSObject
+@property (nonatomic, weak) UIView *source;
+- (void)downloadPlaylist:(id)sender;
+@end
+
+@implementation SGNativePlaylistDownloadTarget
+- (void)downloadPlaylist:(id)sender {
+    UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [feedback impactOccurred];
+    if (!SGDownloaderQueuePlaylistFromView(self.source ?: (UIView *)sender)) {
+        SGLog(@"downloader: native playlist button could not resolve the playlist URI");
+    }
+}
+@end
+
+static void installVitrinePlaylistDownload(UIView *row) {
+    if (!row || objc_getAssociatedObject(row, &kVitrinePlaylistDownloadInstalledKey)) return;
+    UIView *source = SGFindIdentifier(row, @"DownloadButton.Granular*", NULL)
+        ?: SGFindIdentifier(row, @"Components.UI.DownloadButton", NULL);
+    UIControl *control = [source isKindOfClass:UIControl.class] ? (UIControl *)source : nil;
+
+    if (!control && [row isKindOfClass:UIStackView.class]) {
+        UIStackView *stack = (UIStackView *)row;
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button.accessibilityIdentifier = @"Vitrine.Playlist.Download";
+        button.accessibilityLabel = @"Download playlist with Vitrine";
+        button.tintColor = UIColor.whiteColor;
+        [button setImage:[UIImage systemImageNamed:@"arrow.down.circle.fill"] forState:UIControlStateNormal];
+        [button setTitle:@"Download" forState:UIControlStateNormal];
+        button.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        button.imageView.contentMode = UIViewContentModeScaleAspectFit;
+        [button.heightAnchor constraintGreaterThanOrEqualToConstant:40].active = YES;
+        [button.widthAnchor constraintGreaterThanOrEqualToConstant:72].active = YES;
+        NSUInteger insertion = MIN((NSUInteger)2, stack.arrangedSubviews.count);
+        [stack insertArrangedSubview:button atIndex:insertion];
+        control = button;
+    }
+    if (!control) return;
+
+    SGNativePlaylistDownloadTarget *target = [SGNativePlaylistDownloadTarget new];
+    target.source = row;
+    objc_setAssociatedObject(control, &kVitrinePlaylistDownloadTargetKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [control removeTarget:nil action:NULL forControlEvents:UIControlEventTouchUpInside];
+    [control addTarget:target action:@selector(downloadPlaylist:) forControlEvents:UIControlEventTouchUpInside];
+    control.enabled = YES;
+    control.accessibilityLabel = @"Download playlist with Vitrine";
+    control.accessibilityHint = @"Downloads the playlist tracks as lossless audio to Vitrine Downloads.";
+    objc_setAssociatedObject(row, &kVitrinePlaylistDownloadInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    SGLog(@"downloader: installed native Vitrine playlist action");
+}
 
 // The find bar is not in the header layout, and it fades in on its own rather than appearing, so
 // the controller's pass is soon enough for it.
@@ -240,6 +300,18 @@ static void applyBackdrop(UIView *layout) {
 // height, so a cell can only close up where the layout asks it how tall it wants to be; if it
 // never asks, the log stays quiet and the pills stay.
 %hook _TtC35ListUXPlatform_FreeTierPlaylistImpl25ElementCollectionViewCell
+- (void)layoutSubviews {
+    %orig;
+    UIView *cell = (UIView *)self;
+    if (!playlistHeaderOf(cell)) return;
+    UIView *row = SGFindIdentifier(cell, @"Encore.ListRow", NULL)
+        ?: SGFindIdentifier(cell, @"Track.Row", NULL);
+    if (row) {
+        SGDownloaderApplyDownloadedTrackBadge(row, cell);
+        SGDownloaderAttachOfflinePlaybackToCell(cell);
+    }
+}
+
 - (UICollectionViewLayoutAttributes *)preferredLayoutAttributesFittingAttributes:(UICollectionViewLayoutAttributes *)attributes {
     UICollectionViewLayoutAttributes *result = %orig;
     if (!SGHidden(SGHidePlaylistPills)

@@ -26,6 +26,10 @@ static NSString *const kCompactDetent = @"spotifyglass.addTab.compact";
 // What the dispatcher makes of a URI, logged, so a link left out or refused says why. Unknown (the
 // dispatcher is not set up yet, or not where 9.1.78 keeps it) lets the link through, as before.
 static SGLinkRoute routeOf(NSURL *url, NSString *what) {
+    if ([url.absoluteString.lowercaseString isEqualToString:@"vitrine:downloads"]) {
+        SGLog(@"add tab: %@ %@ -> Vitrine Downloads", what, url.absoluteString);
+        return SGLinkRouteOpens;
+    }
     NSString *via = nil;
     SGLinkRoute route = SGSpotifyURIRoute(url, &via);
     SGLog(@"add tab: %@ %@ -> %@", what, url.absoluteString,
