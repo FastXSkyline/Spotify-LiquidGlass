@@ -27,5 +27,6 @@ FOUNDATION_EXPORT BOOL SGDownloaderQueuePlaylistFromView(UIView *source);
 FOUNDATION_EXPORT NSString * _Nullable SGDownloaderTrackURIForView(UIView *view);
 FOUNDATION_EXPORT void SGDownloaderApplyDownloadedTrackBadge(UIView *row, UIView *cell);
 FOUNDATION_EXPORT void SGDownloaderRefreshVisiblePlaylistBadges(void);
+FOUNDATION_EXPORT void SGDownloaderAttachOfflinePlaybackToCell(UIView *cell);
 
 NS_ASSUME_NONNULL_END
