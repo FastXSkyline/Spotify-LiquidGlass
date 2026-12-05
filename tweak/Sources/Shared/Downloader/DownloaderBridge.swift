@@ -13,7 +13,8 @@ public final class SGDownloaderBridge: NSObject {
     private let downloadQueue = DispatchQueue(label: "com.vitrine.downloader.downloads", qos: .utility)
     private let lock = NSLock()
     private static let providerRegistryURL = "https://raw.githubusercontent.com/mornyeapp/Mornye-Extension/main/registry.json"
-    private static let requiredProviderIDs = ["spotify-web", "tidal-web", "deezer"]
+    private static let requiredMetadataProviderID = "spotify-web"
+    private static let losslessProviderIDs = ["tidal-web", "deezer"]
     private static let singleProviderKey = "vitrine.downloader.singleProvider"
     private static let playlistProviderKey = "vitrine.downloader.playlistProvider"
     private static let qualityKey = "vitrine.downloader.quality"
@@ -173,61 +174,84 @@ public final class SGDownloaderBridge: NSObject {
         return nil
     }
 
-    private func ensureRequiredProviders(manager: ExtensionManager) throws {
-        guard let providerRepository else {
-            throw error("The required-provider repository is unavailable.")
-        }
+    private func installedEntries(_ manager: ExtensionManager) throws -> [[String: Any]] {
         let raw = try manager.installed()
         guard let data = raw.data(using: .utf8),
               let entries = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
-            throw error("Could not inspect installed extensions before preparing Spotify downloads.")
+            throw error("Could not inspect installed extensions.")
+        }
+        return entries
+    }
+
+    private func prepareProvider(_ id: String, manager: ExtensionManager) throws {
+        guard let providerRepository else {
+            throw error("The provider registry is unavailable.")
+        }
+        let entries = try installedEntries(manager)
+        if let entry = entries.first(where: {
+            let value = (($0["id"] as? String) ?? ($0["name"] as? String) ?? "")
+            return value.caseInsensitiveCompare(id) == .orderedSame
+        }) {
+            let installedID = (entry["id"] as? String) ?? id
+            let enabled = entry["enabled"] as? Bool ?? false
+            let message = (entry["error_message"] as? String) ?? ""
+            if enabled && message.isEmpty { return }
+            try manager.setEnabled(extensionId: installedID, enabled: true)
+            NSLog("[VitrineDownloader] Enabled provider: %@", installedID)
+            return
         }
 
-        for requiredID in Self.requiredProviderIDs {
-            if let entry = entries.first(where: {
-                let id = (($0["id"] as? String) ?? ($0["name"] as? String) ?? "")
-                return id.caseInsensitiveCompare(requiredID) == .orderedSame
-            }) {
-                let installedID = (entry["id"] as? String) ?? requiredID
-                let enabled = entry["enabled"] as? Bool ?? false
-                let message = (entry["error_message"] as? String) ?? ""
-                if !enabled || !message.isEmpty {
-                    do {
-                        try manager.setEnabled(extensionId: installedID, enabled: true)
-                        NSLog("[VitrineDownloader] Re-enabled required provider: %@", installedID)
-                    } catch {
-                        throw self.error("Could not enable required provider \(installedID): \(error.localizedDescription)")
-                    }
-                }
-                continue
-            }
+        let package = try providerRepository.download(extensionId: id, destinationDirectory: sourceDir)
+        let installedJSON = try manager.install(packagePath: package)
+        guard let data = installedJSON.data(using: .utf8),
+              let installed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let installedID = installed["id"] as? String else {
+            throw error("The \(id) package installed without returning its extension ID.")
+        }
+        try manager.setEnabled(extensionId: installedID, enabled: true)
+        NSLog("[VitrineDownloader] Installed and enabled provider: %@", installedID)
+    }
 
+    private func ensureRequiredProviders(manager: ExtensionManager, forPlaylist: Bool = false) throws {
+        // Spotify Web is the required URL/metadata resolver. Download providers are independent:
+        // one failing installation must not prevent the other lossless source from working.
+        do {
+            try prepareProvider(Self.requiredMetadataProviderID, manager: manager)
+        } catch {
+            throw self.error("Could not prepare Spotify Web resolver: \(error.localizedDescription)")
+        }
+
+        var available: [String] = []
+        var providerErrors: [String] = []
+        for id in Self.losslessProviderIDs {
             do {
-                let package = try providerRepository.download(
-                    extensionId: requiredID,
-                    destinationDirectory: sourceDir
-                )
-                let installedJSON = try manager.install(packagePath: package)
-                guard let installedData = installedJSON.data(using: .utf8),
-                      let installed = (try? JSONSerialization.jsonObject(with: installedData)) as? [String: Any],
-                      let installedID = installed["id"] as? String else {
-                    throw self.error("The \(requiredID) package installed without returning its extension ID.")
+                try prepareProvider(id, manager: manager)
+                let entries = try installedEntries(manager)
+                let active = entries.contains {
+                    let installedID = (($0["id"] as? String) ?? ($0["name"] as? String) ?? "")
+                    return installedID.caseInsensitiveCompare(id) == .orderedSame
+                        && ($0["enabled"] as? Bool ?? false)
+                        && (($0["error_message"] as? String) ?? "").isEmpty
                 }
-                try manager.setEnabled(extensionId: installedID, enabled: true)
-                NSLog("[VitrineDownloader] Installed and enabled required provider: %@", installedID)
+                if active { available.append(id) }
+                else { providerErrors.append("\(id) was installed but is not active") }
             } catch {
-                throw self.error("Could not prepare required provider \(requiredID): \(error.localizedDescription)")
+                providerErrors.append("\(id): \(error.localizedDescription)")
+                NSLog("[VitrineDownloader] Optional lossless provider unavailable %@: %@", id, error.localizedDescription)
             }
         }
 
-        // Both selected providers are lossless sources. TIDAL is tried first by default, then Deezer.
-        // YT Music is deliberately excluded from the lossless order: its manifest only advertises
-        // Opus/M4A and must not silently replace a lossless request with a lower-quality file.
-        let preferred = selectedProvider(forPlaylist: false)
-        let fallback = preferred == "deezer" ? "tidal-web" : "deezer"
-        try manager.setProviderPriority(kind: "download", ids: [preferred, fallback])
-        try manager.setProviderPriority(kind: "metadata", ids: ["spotify-web"])
-        NSLog("[VitrineDownloader] Lossless provider order set: %@ -> %@", preferred, fallback)
+        guard !available.isEmpty else {
+            let detail = providerErrors.joined(separator: " · ")
+            throw self.error("No lossless download provider is ready. \(detail)")
+        }
+
+        let preferred = selectedProvider(forPlaylist: forPlaylist)
+        let ordered = ([preferred] + available.filter { $0 != preferred }).filter { available.contains($0) }
+        try manager.setProviderPriority(kind: "download", ids: ordered)
+        try manager.setProviderPriority(kind: "metadata", ids: [Self.requiredMetadataProviderID])
+        NSLog("[VitrineDownloader] %@ lossless provider order: %@",
+              forPlaylist ? "Playlist" : "Single-track", ordered.joined(separator: " -> "))
     }
 
     private func selectedProvider(forPlaylist: Bool) -> String {
@@ -308,6 +332,7 @@ public final class SGDownloaderBridge: NSObject {
         itemID suppliedItemID: String? = nil,
         service: String? = nil,
         quality: String? = nil,
+        allowFallback: Bool = true,
         progress: ((String?, Bool, Bool) -> Void)? = nil
     ) {
         let itemID = suppliedItemID ?? UUID().uuidString
@@ -338,7 +363,7 @@ public final class SGDownloaderBridge: NSObject {
                 "album_name": album, "cover_url": cover, "duration_ms": duration,
                 "output_dir": self.downloadDir, "item_id": itemID,
                 "service": provider, "quality": requestQuality,
-                "embed_metadata": true, "use_extensions": true, "use_fallback": true,
+                "embed_metadata": true, "use_extensions": true, "use_fallback": allowFallback,
                 "network_concurrency_limit": 2
             ]
             do {
@@ -418,7 +443,6 @@ public final class SGDownloaderBridge: NSObject {
             do {
                 try self.start()
                 guard let manager = self.manager else { throw self.error("Downloader is unavailable.") }
-                try self.ensureRequiredProviders(manager: manager)
                 let raw = try manager.handleUrlJson(url: uri)
                 guard let data = raw.data(using: .utf8),
                       let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -437,13 +461,14 @@ public final class SGDownloaderBridge: NSObject {
                 let playlistName = (result["name"] as? String)
                     ?? ((result["playlist_info"] as? [String: Any])?["name"] as? String)
                     ?? title
+                try self.ensureRequiredProviders(manager: manager, forPlaylist: true)
                 let provider = self.selectedProvider(forPlaylist: true)
                 let quality = self.selectedQuality()
                 let providerName = self.providerDisplayName(provider)
                 self.update(batchID, playlistName, "Queued", "\(tracks.count) tracks · \(providerName) · maximum available lossless")
                 NSLog("[VitrineDownloader] Queued playlist %@ with %lu tracks via %@", playlistName, tracks.count, provider)
                 for track in tracks {
-                    self.enqueue(track, manager: manager, service: provider, quality: quality)
+                    self.enqueue(track, manager: manager, service: provider, quality: quality, allowFallback: false)
                 }
             } catch {
                 self.update(batchID, title, "Failed", self.actionableDownloadError(error.localizedDescription))
@@ -470,9 +495,12 @@ public final class SGDownloaderBridge: NSObject {
                 else { tracks = [] }
                 guard !tracks.isEmpty else { throw self.error("The link handler returned no tracks.") }
                 let playlist = (json["type"] as? String) == "playlist"
+                try self.ensureRequiredProviders(manager: manager, forPlaylist: playlist)
                 let provider = self.selectedProvider(forPlaylist: playlist)
                 let quality = self.selectedQuality()
-                tracks.forEach { self.enqueue($0, manager: manager, service: provider, quality: quality) }
+                tracks.forEach {
+                    self.enqueue($0, manager: manager, service: provider, quality: quality, allowFallback: !playlist)
+                }
                 DispatchQueue.main.async { completion(nil) }
             } catch {
                 let message = self.actionableDownloadError(error.localizedDescription)
@@ -499,6 +527,7 @@ public final class SGDownloaderBridge: NSObject {
             do {
                 try self.start()
                 guard let manager = self.manager, let repository = self.repository else { throw self.error("Extension manager is unavailable.") }
+                try self.ensureRequiredProviders(manager: manager)
                 let installed = try manager.installed()
                 let url = (try? repository.registryUrl()) ?? ""
                 let catalog = url.isEmpty ? "[]" : try repository.extensions(forceRefresh: false)
