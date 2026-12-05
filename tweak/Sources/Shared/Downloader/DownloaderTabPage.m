@@ -295,11 +295,11 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
     _periodicObserver = [_player addPeriodicTimeObserverForInterval:CMTimeMake(1, 1)
                                                                queue:dispatch_get_main_queue()
                                                           usingBlock:^(CMTime time) {
-        typeof(self) self = weakSelf;
-        if (!self) return;
+        SGDownloaderLocalPlayback *strongSelf = weakSelf;
+        if (!strongSelf) return;
         double elapsed = CMTimeGetSeconds(time);
-        double duration = CMTimeGetSeconds(self->_item.duration);
-        [self updateNowPlayingInfo:elapsed duration:isfinite(duration) ? duration : 0 rate:self->_player.rate];
+        double duration = CMTimeGetSeconds(strongSelf->_item.duration);
+        [strongSelf updateNowPlayingInfo:elapsed duration:isfinite(duration) ? duration : 0 rate:strongSelf->_player.rate];
     }];
 
     [_player play];
