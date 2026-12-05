@@ -25,5 +25,7 @@ FOUNDATION_EXPORT void SGDownloaderOpenDownloadsTabFromView(UIView *source);
 // Playlist header and row helpers. They discover Spotify URIs from the live playlist view model/cell.
 FOUNDATION_EXPORT BOOL SGDownloaderQueuePlaylistFromView(UIView *source);
 FOUNDATION_EXPORT NSString * _Nullable SGDownloaderTrackURIForView(UIView *view);
+FOUNDATION_EXPORT void SGDownloaderApplyDownloadedTrackBadge(UIView *row, UIView *cell);
+FOUNDATION_EXPORT void SGDownloaderRefreshVisiblePlaylistBadges(void);
 
 NS_ASSUME_NONNULL_END
