@@ -189,8 +189,61 @@ BOOL SGDownloaderIsDownloadsTabURI(NSString *uri) {
     return [uri.lowercaseString isEqualToString:@"vitrine:downloads"];
 }
 
+static char kSGDownloaderDownloadedBadgeKey;
+
+void SGDownloaderApplyDownloadedTrackBadge(UIView *row, UIView *cell) {
+    if (!row || !cell) return;
+    UIImageView *badge = objc_getAssociatedObject(row, &kSGDownloaderDownloadedBadgeKey);
+    if (!badge) {
+        badge = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"arrow.down.circle.fill"]];
+        badge.contentMode = UIViewContentModeScaleAspectFit;
+        badge.tintColor = UIColor.systemGreenColor;
+        badge.backgroundColor = [UIColor colorWithWhite:0.04 alpha:0.86];
+        badge.layer.cornerRadius = 10;
+        badge.clipsToBounds = YES;
+        badge.accessibilityLabel = @"Downloaded with Vitrine · available offline";
+        badge.isAccessibilityElement = YES;
+        objc_setAssociatedObject(row, &kSGDownloaderDownloadedBadgeKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [row addSubview:badge];
+    }
+    NSString *uri = SGDownloaderTrackURIForView(cell);
+    BOOL downloaded = uri.length && [[SGDownloaderBridge shared] isTrackDownloadedURI:uri];
+    badge.hidden = !downloaded;
+    if (!downloaded) return;
+
+    CGFloat side = 20;
+    // Keep the badge just left of Spotify's ⋯ row action, leaving the context-menu target intact.
+    CGFloat trailing = row.bounds.size.width - 46;
+    badge.frame = CGRectMake(MAX(0, trailing - side), round((row.bounds.size.height - side) / 2), side, side);
+    [row bringSubviewToFront:badge];
+}
+
+void SGDownloaderRefreshVisiblePlaylistBadges(void) {
+    UIApplication *application = UIApplication.sharedApplication;
+    for (UIWindow *window in application.windows) {
+        SGForEachView(window, ^(UIView *view) {
+            if ([NSStringFromClass(view.class) containsString:@"ElementCollectionViewCell"]
+                || [NSStringFromClass(view.class) containsString:@"SwipeableTableViewCell"]) {
+                [view setNeedsLayout];
+            }
+        });
+    }
+}
+
 UIViewController *SGDownloaderMakeTabPage(void) {
     return [SGDownloaderTabPage new];
+}
+
+static void SGDownloaderInstallBadgeObserver(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:@"com.vitrine.downloader.changed"
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
+            SGDownloaderRefreshVisiblePlaylistBadges();
+        }];
+    });
 }
 
 void SGDownloaderOpenDownloadsTabFromView(UIView *source) {
