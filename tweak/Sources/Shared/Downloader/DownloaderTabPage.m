@@ -584,6 +584,14 @@ void SGDownloaderAttachOfflinePlaybackToCell(UIView *cell) {
     UIView *row = SGDownloaderFindLocalTrackRow(cell, @"Encore.ListRow", 0)
         ?: SGDownloaderFindLocalTrackRow(cell, @"Track.Row", 0);
     row.userInteractionEnabled = YES;
+    // Spotify may disable its list container for server-backed playback while offline.
+    // Re-enable only the containing list so taps can reach the local-file gesture on this cell.
+    for (UIView *parent = cell.superview; parent; parent = parent.superview) {
+        if ([parent isKindOfClass:UICollectionView.class] || [parent isKindOfClass:UITableView.class]) {
+            parent.userInteractionEnabled = YES;
+            break;
+        }
+    }
     static char kOfflineAgentKey;
     SGDownloaderOfflineTapAgent *agent = objc_getAssociatedObject(cell, &kOfflineAgentKey);
     if (agent) return;
