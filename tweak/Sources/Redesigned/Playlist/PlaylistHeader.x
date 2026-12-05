@@ -42,6 +42,7 @@ static const CGFloat kMinHero = 120, kMinCover = 80;
 
 static char kCoverKey, kMetaKey, kPlayKey, kLayoutKey, kToolbarKey, kScrimKey, kBarScrimKey;
 static char kShuffleKey, kAddKey, kDownloadKey, kPlainDownloadKey, kInfoKey, kBlockHeightKey, kBlockWatchedKey;
+static char kVitrinePlaylistSourceKey;
 static char kHeroKey, kHeroHeightKey, kRestPlaneKey, kRowKey, kRowWatchedKey, kMoreKey, kCreatorKey, kPinnedMoreKey, kSortKey, kTitleKey;
 
 #pragma mark - finding things
@@ -367,13 +368,36 @@ static void showPlaylist(SGRHeaderInfo *info, UIView *block, UIView *root, id mo
     UIView *shuffle = SGRFindByIdentifier(block, @"Components.UI.ShuffleButton", &kShuffleKey);
     UIView *play = SGRFindByIdentifier(root, @"header-play-button", &kPlayKey);
     UIView *save = own ? nil : SGRFindByIdentifier(block, @"Components.UI.AddToButton", &kAddKey);
-    // The Granular button of the playlist pages, or the plain one the songs liked by one artist have.
+    // Spotify's download button is mirrored for its animation/state, but its tap is routed to
+    // Vitrine's playlist batch engine. A private source keeps the download action available even
+    // when Spotify hides its own download control for a free account.
     UIView *download = SGRFindByIdentifier(block, @"DownloadButton.Granular*", &kDownloadKey)
         ?: SGRFindByIdentifier(block, @"Components.UI.DownloadButton", &kPlainDownloadKey);
-    if (save && showsDownload(save, download)) save = nil;
-    if (save) download = nil;
-    [info showShuffle:shuffle play:play trailing:save ?: download
-     trailingFallback:[UIImage systemImageNamed:save ? @"plus" : @"arrow.down"] playColor:SGRPlaylistFieldColor(info)];
+    BOOL addedToLibrary = NO;
+    if (save) SGRReadAddTo(save, &addedToLibrary);
+    BOOL canBatchDownload = !artistPage && (own || addedToLibrary || showsDownload(save, download));
+    UIView *trailing = nil;
+    if (canBatchDownload) {
+        UIControl *source = objc_getAssociatedObject(root, &kVitrinePlaylistSourceKey);
+        if (!source) {
+            source = [UIControl new];
+            source.accessibilityIdentifier = @"Vitrine.Playlist.Download";
+            source.accessibilityLabel = @"Download playlist with Vitrine";
+            objc_setAssociatedObject(root, &kVitrinePlaylistSourceKey, source, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        trailing = download ?: source;
+        info.trailingAction = ^{
+            if (!SGDownloaderQueuePlaylistFromView(root)) {
+                SGLog(@"downloader: playlist URI was unavailable; batch request was not started");
+            }
+        };
+    } else {
+        trailing = save;
+        info.trailingAction = nil;
+    }
+    [info showShuffle:shuffle play:play trailing:trailing
+     trailingFallback:[UIImage systemImageNamed:canBatchDownload ? @"arrow.down.circle.fill" : @"plus"]
+            playColor:SGRPlaylistFieldColor(info)];
     // Only what the button draws goes: a concealed layer still sends the actions the capsule fires.
     conceal(play);
 
