@@ -564,13 +564,25 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
 }
 @end
 
+static UIView *SGDownloaderFindLocalTrackRow(UIView *root, NSString *token, NSUInteger depth) {
+    if (!root || depth > 8) return nil;
+    NSString *identifier = root.accessibilityIdentifier ?: @"";
+    NSString *className = NSStringFromClass(root.class);
+    if ([identifier containsString:token] || [className containsString:token]) return root;
+    for (UIView *child in root.subviews) {
+        UIView *found = SGDownloaderFindLocalTrackRow(child, token, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
 void SGDownloaderAttachOfflinePlaybackToCell(UIView *cell) {
     if (!cell) return;
     NSString *uri = SGDownloaderTrackURIForView(cell);
     if (!uri.length || ![[SGDownloaderBridge shared] isTrackDownloadedURI:uri]) return;
     cell.userInteractionEnabled = YES;
-    UIView *row = SGDownloaderFindByIdentifier(cell, @"Encore.ListRow", NULL)
-        ?: SGDownloaderFindByIdentifier(cell, @"Track.Row", NULL);
+    UIView *row = SGDownloaderFindLocalTrackRow(cell, @"Encore.ListRow", 0)
+        ?: SGDownloaderFindLocalTrackRow(cell, @"Track.Row", 0);
     row.userInteractionEnabled = YES;
     static char kOfflineAgentKey;
     SGDownloaderOfflineTapAgent *agent = objc_getAssociatedObject(cell, &kOfflineAgentKey);
