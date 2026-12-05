@@ -1,6 +1,7 @@
 #import "Core/SGCore.h"
 #import "Settings/SGPage.h"
 #import "Shared/Downloader/Downloader.h"
+#import <objc/message.h>
 
 // Spotify's playlist header keeps its model behind headerController.defaultHeaderViewModel.
 // Model property names have moved between Spotify builds, so this reads only a small allow-list of
