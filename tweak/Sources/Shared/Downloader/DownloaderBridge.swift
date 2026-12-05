@@ -776,113 +776,433 @@ public final class SGDownloaderPageFactory: NSObject {
 }
 
 private final class SGDownloaderSettingsController: UIViewController, UITextFieldDelegate {
+    private enum Tab: Int, CaseIterable {
+        case download, quality, playlists, extensions, activity
+
+        var title: String {
+            switch self {
+            case .download: return "Download"
+            case .quality: return "Quality"
+            case .playlists: return "Playlists"
+            case .extensions: return "Extensions"
+            case .activity: return "Activity"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .download: return "arrow.down.circle"
+            case .quality: return "waveform"
+            case .playlists: return "music.note.list"
+            case .extensions: return "puzzlepiece.extension"
+            case .activity: return "clock.arrow.circlepath"
+            }
+        }
+    }
+
     private let bridge = SGDownloaderBridge.shared()
     private let scroll = UIScrollView()
-    private let stack = UIStackView()
+    private let content = UIStackView()
+    private let tabsBar = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+    private let tabsScroll = UIScrollView()
+    private let tabsStack = UIStackView()
     private let link = UITextField()
     private let repo = UITextField()
     private let installed = UIStackView()
     private let catalog = UIStackView()
     private let activity = UIStackView()
     private let status = UILabel()
+    private var tabButtons: [UIButton] = []
+    private var selectedTab: Tab = .download
     private var observer: NSObjectProtocol?
+
+    private let singleProviderKey = "vitrine.downloader.singleProvider"
+    private let playlistProviderKey = "vitrine.downloader.playlistProvider"
+    private let qualityKey = "vitrine.downloader.quality"
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Downloads"
-        view.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.055, alpha: 1) : .systemGroupedBackground }
-        build()
+        overrideUserInterfaceStyle = .dark
+        view.backgroundColor = UIColor(white: 0.035, alpha: 1)
         repo.text = bridge.savedRepositoryURL()
-        observer = NotificationCenter.default.addObserver(forName: SGDownloaderChanged, object: bridge, queue: .main) { [weak self] _ in self?.refreshActivity() }
+        buildShell()
+        observer = NotificationCenter.default.addObserver(
+            forName: SGDownloaderChanged,
+            object: bridge,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshActivity()
+        }
+        renderCurrentTab()
         refresh()
         refreshActivity()
     }
 
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
 
-    private func build() {
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        stack.axis = .vertical
-        stack.spacing = 16
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(scroll)
-        scroll.addSubview(stack)
+    private func buildShell() {
+        tabsBar.translatesAutoresizingMaskIntoConstraints = false
+        tabsBar.overrideUserInterfaceStyle = .dark
+        tabsBar.layer.cornerRadius = 20
+        tabsBar.clipsToBounds = true
+        tabsBar.layer.borderWidth = 1
+        tabsBar.layer.borderColor = UIColor.white.withAlphaComponent(0.09).cgColor
+
+        tabsScroll.translatesAutoresizingMaskIntoConstraints = false
+        tabsScroll.showsHorizontalScrollIndicator = false
+        tabsStack.axis = .horizontal
+        tabsStack.spacing = 6
+        tabsStack.alignment = .fill
+        tabsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        tabsBar.contentView.addSubview(tabsScroll)
+        tabsScroll.addSubview(tabsStack)
+
         NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+            tabsScroll.leadingAnchor.constraint(equalTo: tabsBar.contentView.leadingAnchor, constant: 7),
+            tabsScroll.trailingAnchor.constraint(equalTo: tabsBar.contentView.trailingAnchor, constant: -7),
+            tabsScroll.topAnchor.constraint(equalTo: tabsBar.contentView.topAnchor, constant: 6),
+            tabsScroll.bottomAnchor.constraint(equalTo: tabsBar.contentView.bottomAnchor, constant: -6),
+            tabsStack.leadingAnchor.constraint(equalTo: tabsScroll.contentLayoutGuide.leadingAnchor),
+            tabsStack.trailingAnchor.constraint(equalTo: tabsScroll.contentLayoutGuide.trailingAnchor),
+            tabsStack.topAnchor.constraint(equalTo: tabsScroll.contentLayoutGuide.topAnchor),
+            tabsStack.bottomAnchor.constraint(equalTo: tabsScroll.contentLayoutGuide.bottomAnchor),
+            tabsStack.heightAnchor.constraint(equalTo: tabsScroll.frameLayoutGuide.heightAnchor)
         ])
-        stack.addArrangedSubview(card("Download from Spotify", "Spotify Web resolves links and YouTube Music downloads audio. Missing required providers are prepared automatically on the first download.") { [weak self] body in
+
+        for tab in Tab.allCases {
+            var config = UIButton.Configuration.tinted()
+            config.title = tab.title
+            config.image = UIImage(systemName: tab.symbol)
+            config.imagePlacement = .top
+            config.imagePadding = 4
+            config.cornerStyle = .medium
+            config.baseForegroundColor = .secondaryLabel
+            let item = UIButton(configuration: config)
+            item.tag = tab.rawValue
+            item.titleLabel?.font = .systemFont(ofSize: 10, weight: .semibold)
+            item.widthAnchor.constraint(equalToConstant: 70).isActive = true
+            item.heightAnchor.constraint(equalToConstant: 54).isActive = true
+            item.addAction(UIAction { [weak self] _ in
+                guard let value = Tab(rawValue: item.tag) else { return }
+                self?.selectTab(value)
+            }, for: .touchUpInside)
+            tabsStack.addArrangedSubview(item)
+            tabButtons.append(item)
+        }
+
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.alwaysBounceVertical = true
+        scroll.contentInsetAdjustmentBehavior = .never
+        content.axis = .vertical
+        content.spacing = 14
+        content.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(tabsBar)
+        view.addSubview(scroll)
+        scroll.addSubview(content)
+
+        NSLayoutConstraint.activate([
+            tabsBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            tabsBar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            tabsBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            tabsBar.heightAnchor.constraint(equalToConstant: 66),
+
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: tabsBar.bottomAnchor, constant: 14),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            content.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            content.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            content.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 4),
+            content.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            content.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+        updateTabButtons()
+    }
+
+    private func selectTab(_ tab: Tab) {
+        guard selectedTab != tab else { return }
+        selectedTab = tab
+        updateTabButtons()
+        renderCurrentTab()
+    }
+
+    private func updateTabButtons() {
+        for (index, button) in tabButtons.enumerated() {
+            let selected = index == selectedTab.rawValue
+            var config = button.configuration ?? UIButton.Configuration.tinted()
+            config.baseForegroundColor = selected ? .white : .secondaryLabel
+            config.baseBackgroundColor = selected ? UIColor.systemGreen.withAlphaComponent(0.22) : .clear
+            button.configuration = config
+        }
+    }
+
+    private func renderCurrentTab() {
+        clear(content)
+        switch selectedTab {
+        case .download:
+            renderDownloadTab()
+        case .quality:
+            renderQualityTab()
+        case .playlists:
+            renderPlaylistTab()
+        case .extensions:
+            renderExtensionsTab()
+        case .activity:
+            renderActivityTab()
+        }
+    }
+
+    private func renderDownloadTab() {
+        content.addArrangedSubview(intro(
+            "Offline audio, inside your library",
+            "Save the current song or paste a Spotify track, album, or playlist link. Downloaded tracks are marked in playlist rows."
+        ))
+        content.addArrangedSubview(card("Resolve a Spotify link", "Spotify Web reads the link and turns it into one or more tracks.") { [weak self] body in
             guard let self else { return }
             self.style(self.link, "https://open.spotify.com/playlist/…")
             body.addArrangedSubview(self.link)
-            body.addArrangedSubview(self.button("Resolve and download", "arrow.down.circle.fill") { [weak self] in self?.downloadLink() })
+            body.addArrangedSubview(self.button("Resolve and download", "arrow.down.circle.fill") {
+                self.downloadLink()
+            })
         })
-        stack.addArrangedSubview(card("Extension repository", "Connect a GitHub repository or direct registry URL.") { [weak self] body in
+        content.addArrangedSubview(card("Your downloaded music", "Saved in Documents/Vitrine Downloads. This library is separate from Spotify's encrypted offline cache.") { [weak self] body in
+            guard let self else { return }
+            body.addArrangedSubview(self.button("Open downloaded songs", "music.note.list") {
+                self.openLibrary()
+            })
+        })
+        content.addArrangedSubview(note(
+            "Lossless formats are FLAC. Hi-Res is available only when the selected service has a Hi-Res source for that track; unavailable source quality is never converted into fake 24-bit audio."
+        ))
+    }
+
+    private func renderQualityTab() {
+        let single = UserDefaults.standard.string(forKey: singleProviderKey) ?? "tidal-web"
+        let quality = UserDefaults.standard.string(forKey: qualityKey) ?? "HI_RES_LOSSLESS"
+
+        content.addArrangedSubview(intro(
+            "Single-track quality",
+            "Choose which lossless source is preferred for Download current song."
+        ))
+        content.addArrangedSubview(selectionCard(
+            title: "Single-track provider",
+            subtitle: "TIDAL offers Hi-Res FLAC where available. Deezer supplies FLAC where available.",
+            choices: [("tidal-web", "TIDAL"), ("deezer", "Deezer")],
+            selected: single
+        ) { [weak self] value in
+            self?.saveChoice(self?.singleProviderKey ?? "", value: value, message: "Single-track provider saved.")
+        })
+        content.addArrangedSubview(selectionCard(
+            title: "Preferred quality",
+            subtitle: "The selected service returns its best compatible source tier. Actual bit depth and sample rate depend on the recording.",
+            choices: [
+                ("HI_RES_LOSSLESS", "Hi-Res FLAC"),
+                ("LOSSLESS", "Lossless FLAC"),
+                ("HIGH", "High")
+            ],
+            selected: quality
+        ) { [weak self] value in
+            self?.saveChoice(self?.qualityKey ?? "", value: value, message: "Quality preference saved.")
+        })
+        content.addArrangedSubview(card("What these settings mean", "Hi-Res FLAC: up to 24-bit where supported. Lossless FLAC: standard lossless. High: the service's high-quality tier; when using a FLAC-only extension, it remains lossless.") { _ in })
+    }
+
+    private func renderPlaylistTab() {
+        let selected = UserDefaults.standard.string(forKey: playlistProviderKey) ?? "tidal-web"
+        content.addArrangedSubview(intro(
+            "Full-playlist downloads",
+            "This provider is used only when you press Download on a playlist. It does not change the single-track provider above."
+        ))
+        content.addArrangedSubview(selectionCard(
+            title: "Playlist download extension",
+            subtitle: "Pick one extension for the entire playlist. A playlist job keeps this selection and does not silently switch to the single-track preference.",
+            choices: [("tidal-web", "TIDAL"), ("deezer", "Deezer")],
+            selected: selected
+        ) { [weak self] value in
+            self?.saveChoice(self?.playlistProviderKey ?? "", value: value, message: "Playlist provider saved.")
+        })
+        content.addArrangedSubview(card("Batch behavior", "Spotify Web resolves the playlist and Vitrine queues every track. Each song is written as a separate audio file and gets its own downloaded marker when the file is saved.") { _ in })
+        content.addArrangedSubview(card("Playlist quality", "The current quality preference in the Quality tab applies to playlist tracks too. The selected playlist provider is kept separate from the single-track provider.") { [weak self] body in
+            guard let self else { return }
+            body.addArrangedSubview(self.button("Open quality settings", "waveform") {
+                self.selectTab(.quality)
+            })
+        })
+    }
+
+    private func renderExtensionsTab() {
+        content.addArrangedSubview(intro(
+            "Extensions",
+            "Spotify Web resolves Spotify links. TIDAL and Deezer are the lossless download sources prepared by Vitrine."
+        ))
+        content.addArrangedSubview(card("Custom extension repository", "Optional: connect another compatible registry. The built-in resolver and lossless download providers use Vitrine's bundled registry.") { [weak self] body in
             guard let self else { return }
             self.style(self.repo, "https://github.com/owner/music-extensions")
             body.addArrangedSubview(self.repo)
-            body.addArrangedSubview(self.button("Connect repository", "link") { [weak self] in self?.connect() })
+            body.addArrangedSubview(self.button("Connect repository", "link") {
+                self.connect()
+            })
         })
-        stack.addArrangedSubview(card("Extensions", "Install, enable or remove provider extensions.") { [weak self] body in
+        content.addArrangedSubview(card("Installed extensions", "Enable or remove optional extensions. Required downloader providers are repaired automatically when the manager refreshes.") { [weak self] body in
             guard let self else { return }
             self.installed.axis = .vertical
-            self.catalog.axis = .vertical
-            self.installed.spacing = 8
-            self.catalog.spacing = 10
+            self.installed.spacing = 10
             body.addArrangedSubview(self.installed)
-            body.addArrangedSubview(self.catalog)
-            body.addArrangedSubview(self.button("Refresh extensions", "arrow.clockwise") { [weak self] in self?.refresh() })
+            body.addArrangedSubview(self.button("Refresh extensions", "arrow.clockwise") {
+                self.refresh()
+            })
         })
-        stack.addArrangedSubview(card("Download activity", "Saved in Documents/Vitrine Downloads, separate from Spotify's offline cache.") { [weak self] body in
+        content.addArrangedSubview(card("Available in custom repository", "Packages from your connected registry.") { [weak self] body in
+            guard let self else { return }
+            self.catalog.axis = .vertical
+            self.catalog.spacing = 12
+            body.addArrangedSubview(self.catalog)
+        })
+    }
+
+    private func renderActivityTab() {
+        content.addArrangedSubview(intro(
+            "Download activity",
+            "Each track reports its own status. Completed means a real audio file was found in Vitrine Downloads."
+        ))
+        content.addArrangedSubview(card("Recent downloads", "Queued, downloading, completed, or failed.") { [weak self] body in
             guard let self else { return }
             self.status.font = .preferredFont(forTextStyle: .footnote)
             self.status.textColor = .secondaryLabel
             self.status.numberOfLines = 0
             self.activity.axis = .vertical
-            self.activity.spacing = 8
+            self.activity.spacing = 10
             body.addArrangedSubview(self.status)
             body.addArrangedSubview(self.activity)
+            body.addArrangedSubview(self.button("Refresh activity", "arrow.clockwise") {
+                self.refreshActivity()
+            })
+        })
+        content.addArrangedSubview(card("Downloaded files", "Open, export, or delete saved audio files.") { [weak self] body in
+            guard let self else { return }
+            body.addArrangedSubview(self.button("Open downloaded songs", "folder") {
+                self.openLibrary()
+            })
         })
     }
 
-    private func card(_ title: String, _ subtitle: String, configure: (UIStackView) -> Void) -> UIView {
-        let card = UIStackView()
-        card.axis = .vertical
-        card.spacing = 9
-        card.isLayoutMarginsRelativeArrangement = true
-        card.layoutMargins = UIEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
-        card.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.11, alpha: 1) : .secondarySystemGroupedBackground }
-        card.layer.cornerRadius = 16
+    private func intro(_ title: String, _ detail: String) -> UIView {
+        let block = UIStackView()
+        block.axis = .vertical
+        block.spacing = 5
         let heading = UILabel()
         heading.text = title
-        heading.font = .preferredFont(forTextStyle: .headline)
+        heading.font = .systemFont(ofSize: 22, weight: .bold)
+        heading.textColor = .white
+        let subtitle = UILabel()
+        subtitle.text = detail
+        subtitle.numberOfLines = 0
+        subtitle.font = .preferredFont(forTextStyle: .footnote)
+        subtitle.textColor = UIColor.white.withAlphaComponent(0.62)
+        block.addArrangedSubview(heading)
+        block.addArrangedSubview(subtitle)
+        return block
+    }
+
+    private func card(_ title: String, _ subtitle: String, configure: (UIStackView) -> Void) -> UIView {
+        let glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+        glass.overrideUserInterfaceStyle = .dark
+        glass.clipsToBounds = true
+        glass.layer.cornerRadius = 19
+        glass.layer.cornerCurve = .continuous
+        glass.layer.borderWidth = 1
+        glass.layer.borderColor = UIColor.white.withAlphaComponent(0.09).cgColor
+
+        let body = UIStackView()
+        body.axis = .vertical
+        body.spacing = 10
+        body.isLayoutMarginsRelativeArrangement = true
+        body.layoutMargins = UIEdgeInsets(top: 15, left: 15, bottom: 15, right: 15)
+        body.translatesAutoresizingMaskIntoConstraints = false
+        glass.contentView.addSubview(body)
+        NSLayoutConstraint.activate([
+            body.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor),
+            body.topAnchor.constraint(equalTo: glass.contentView.topAnchor),
+            body.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor)
+        ])
+
+        let heading = UILabel()
+        heading.text = title
+        heading.font = .systemFont(ofSize: 16, weight: .semibold)
+        heading.textColor = .white
         let detail = UILabel()
         detail.text = subtitle
         detail.font = .preferredFont(forTextStyle: .footnote)
-        detail.textColor = .secondaryLabel
+        detail.textColor = UIColor.white.withAlphaComponent(0.62)
         detail.numberOfLines = 0
-        card.addArrangedSubview(heading)
-        card.addArrangedSubview(detail)
-        configure(card)
-        return card
+        body.addArrangedSubview(heading)
+        if !subtitle.isEmpty { body.addArrangedSubview(detail) }
+        configure(body)
+        return glass
+    }
+
+    private func note(_ text: String) -> UIView {
+        let label = UILabel()
+        label.text = text
+        label.font = .preferredFont(forTextStyle: .footnote)
+        label.textColor = UIColor.white.withAlphaComponent(0.55)
+        label.numberOfLines = 0
+        return label
+    }
+
+    private func selectionCard(
+        title: String,
+        subtitle: String,
+        choices: [(String, String)],
+        selected: String,
+        onSelect: @escaping (String) -> Void
+    ) -> UIView {
+        card(title, subtitle) { [weak self] body in
+            guard let self else { return }
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.spacing = 7
+            row.distribution = .fillEqually
+            for (identifier, label) in choices {
+                var config = UIButton.Configuration.tinted()
+                config.title = label
+                config.cornerStyle = .medium
+                config.baseForegroundColor = identifier == selected ? .white : .secondaryLabel
+                config.baseBackgroundColor = identifier == selected
+                    ? UIColor.systemGreen.withAlphaComponent(0.22)
+                    : UIColor.white.withAlphaComponent(0.035)
+                let option = UIButton(configuration: config)
+                option.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+                option.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+                option.addAction(UIAction { _ in
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onSelect(identifier)
+                    self.setStatus("\(label) selected.")
+                }, for: .touchUpInside)
+                row.addArrangedSubview(option)
+            }
+            body.addArrangedSubview(row)
+        }
     }
 
     private func style(_ field: UITextField, _ placeholder: String) {
         field.placeholder = placeholder
         field.borderStyle = .roundedRect
+        field.backgroundColor = UIColor.white.withAlphaComponent(0.055)
+        field.textColor = .white
         field.autocorrectionType = .no
         field.autocapitalizationType = .none
         field.keyboardType = .URL
         field.returnKeyType = .done
         field.clearButtonMode = .whileEditing
         field.delegate = self
+        field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
     }
 
     private func button(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> UIButton {
@@ -891,11 +1211,13 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
         config.image = UIImage(systemName: symbol)
         config.imagePadding = 7
         config.cornerStyle = .medium
+        config.baseForegroundColor = .white
+        config.baseBackgroundColor = UIColor.systemGreen.withAlphaComponent(0.15)
         let control = UIButton(configuration: config)
         control.contentHorizontalAlignment = .leading
         control.isUserInteractionEnabled = true
         control.accessibilityTraits = .button
-        control.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+        control.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true
         control.addAction(UIAction { _ in
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             action()
@@ -903,13 +1225,27 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
         return control
     }
 
+    private func saveChoice(_ key: String, value: String, message: String) {
+        guard !key.isEmpty else { return }
+        UserDefaults.standard.set(value, forKey: key)
+        setStatus(message)
+    }
+
+    private func clear(_ target: UIStackView) {
+        target.arrangedSubviews.forEach {
+            target.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+    }
+
     private func setStatus(_ value: String, error: Bool = false) {
         status.text = value
-        status.textColor = error ? .systemRed : .secondaryLabel
+        status.textColor = error ? .systemRed : UIColor.white.withAlphaComponent(0.62)
     }
 
     private func parseList(_ raw: String) -> [[String: Any]] {
-        guard let data = raw.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) else { return [] }
+        guard let data = raw.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) else { return [] }
         if let list = object as? [[String: Any]] { return list }
         guard let object = object as? [String: Any] else { return [] }
         for key in ["extensions", "items", "data", "installed"] {
@@ -918,15 +1254,14 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
         return []
     }
 
-    private func clear(_ target: UIStackView) {
-        target.arrangedSubviews.forEach { target.removeArrangedSubview($0); $0.removeFromSuperview() }
-    }
-
     private func refresh(finalStatus: String? = nil, showError: Bool = false) {
         if finalStatus == nil { setStatus("Loading extension manager…") }
         bridge.refreshExtensions { [weak self] installedJSON, catalogJSON, error in
             guard let self else { return }
-            guard let installedJSON, let catalogJSON else { self.setStatus(error ?? "Could not load extensions.", error: true); return }
+            guard let installedJSON, let catalogJSON else {
+                self.setStatus(error ?? "Could not load extensions.", error: true)
+                return
+            }
             self.renderInstalled(installedJSON)
             self.renderCatalog(catalogJSON)
             self.setStatus(finalStatus ?? "Extension manager ready.", error: showError)
@@ -951,18 +1286,23 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
             let label = UILabel()
             label.text = "\(name) · \(enabled ? "Enabled" : "Disabled")"
             label.font = .preferredFont(forTextStyle: .subheadline)
+            label.textColor = .white
             label.numberOfLines = 0
             installed.addArrangedSubview(label)
             if let message = item["error_message"] as? String, !message.isEmpty {
-                let diagnostic = UILabel()
-                diagnostic.text = message
-                diagnostic.textColor = .systemRed
-                diagnostic.font = .preferredFont(forTextStyle: .footnote)
-                diagnostic.numberOfLines = 0
-                installed.addArrangedSubview(diagnostic)
+                installed.addArrangedSubview(note(message))
             }
-            installed.addArrangedSubview(button(enabled ? "Disable" : "Enable", "power") { [weak self] in self?.enable(id, !enabled) })
-            installed.addArrangedSubview(button("Remove extension", "trash") { [weak self] in self?.remove(id) })
+            let controls = UIStackView()
+            controls.axis = .horizontal
+            controls.spacing = 8
+            controls.distribution = .fillEqually
+            controls.addArrangedSubview(button(enabled ? "Disable" : "Enable", "power") { [weak self] in
+                self?.enable(id, !enabled)
+            })
+            controls.addArrangedSubview(button("Remove", "trash") { [weak self] in
+                self?.remove(id)
+            })
+            installed.addArrangedSubview(controls)
         }
     }
 
@@ -970,12 +1310,7 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
         clear(catalog)
         let list = parseList(raw)
         if list.isEmpty {
-            let label = UILabel()
-            label.text = "No extensions listed. Connect a repository containing registry.json."
-            label.textColor = .secondaryLabel
-            label.font = .preferredFont(forTextStyle: .footnote)
-            label.numberOfLines = 0
-            catalog.addArrangedSubview(label)
+            catalog.addArrangedSubview(note("No optional extensions are listed. Connect a custom repository containing registry.json to browse more."))
             return
         }
         for item in list {
@@ -984,20 +1319,18 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
             let name = (item["display_name"] as? String) ?? (item["displayName"] as? String) ?? id
             let row = UIStackView()
             row.axis = .vertical
-            row.spacing = 5
+            row.spacing = 6
             let label = UILabel()
             label.text = name
-            label.font = .preferredFont(forTextStyle: .subheadline)
+            label.font = .systemFont(ofSize: 14, weight: .semibold)
+            label.textColor = .white
             row.addArrangedSubview(label)
             if let description = item["description"] as? String, !description.isEmpty {
-                let detail = UILabel()
-                detail.text = description
-                detail.font = .preferredFont(forTextStyle: .footnote)
-                detail.textColor = .secondaryLabel
-                detail.numberOfLines = 0
-                row.addArrangedSubview(detail)
+                row.addArrangedSubview(note(description))
             }
-            row.addArrangedSubview(button("Install \(name)", "arrow.down.to.line") { [weak self] in self?.install(id) })
+            row.addArrangedSubview(button("Install \(name)", "arrow.down.to.line") { [weak self] in
+                self?.install(id)
+            })
             catalog.addArrangedSubview(row)
         }
     }
@@ -1005,12 +1338,16 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
     private func connect() {
         view.endEditing(true)
         let url = (repo.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !url.isEmpty else { setStatus("Enter a repository URL first.", error: true); return }
+        guard !url.isEmpty else {
+            setStatus("Enter a repository URL first.", error: true)
+            return
+        }
         setStatus("Connecting to repository…")
         bridge.connectRepository(url) { [weak self] _, error in
             guard let self else { return }
-            if let error { self.setStatus(error, error: true) }
-            else {
+            if let error {
+                self.setStatus(error, error: true)
+            } else {
                 UserDefaults.standard.set(url, forKey: "vitrine.downloader.repository")
                 self.refresh(finalStatus: "Repository connected. Extension catalog refreshed.")
             }
@@ -1020,12 +1357,19 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
     private func downloadLink() {
         view.endEditing(true)
         let url = (link.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !url.isEmpty else { setStatus("Paste a Spotify URL first.", error: true); return }
+        guard !url.isEmpty else {
+            setStatus("Paste a Spotify URL first.", error: true)
+            return
+        }
         setStatus("Resolving Spotify URL…")
         bridge.downloadURL(url) { [weak self] error in
             guard let self else { return }
-            if let error { self.setStatus(error, error: true) }
-            else { self.link.text = nil; self.setStatus("Tracks added to the download queue.") }
+            if let error {
+                self.setStatus(error, error: true)
+            } else {
+                self.link.text = nil
+                self.setStatus("Tracks added to the download queue.")
+            }
             self.refreshActivity()
         }
     }
@@ -1065,28 +1409,33 @@ private final class SGDownloaderSettingsController: UIViewController, UITextFiel
         clear(activity)
         let list = bridge.installedSnapshot()
         if list.isEmpty {
-            let label = UILabel()
-            label.text = "No downloads yet."
-            label.textColor = .secondaryLabel
-            activity.addArrangedSubview(label)
+            activity.addArrangedSubview(note("No downloads yet."))
         } else {
-            for item in list.prefix(12) {
+            for item in list.prefix(18) {
+                let state = item["state"] ?? "Queued"
+                let detail = item["detail"] ?? ""
                 let label = UILabel()
-                label.text = "\(item["state"] ?? "Queued") · \(item["title"] ?? "Track")\n\(item["detail"] ?? "")"
+                label.text = "\(state) · \(item["title"] ?? "Track")\n\(detail)"
                 label.font = .preferredFont(forTextStyle: .footnote)
-                label.textColor = item["state"] == "Failed" ? .systemRed : .secondaryLabel
+                label.textColor = state == "Failed" ? .systemRed : UIColor.white.withAlphaComponent(0.78)
                 label.numberOfLines = 0
                 activity.addArrangedSubview(label)
             }
         }
         let progress = bridge.progressJSON()
         if progress != "{\"items\":{}}" {
-            let label = UILabel()
-            label.text = "Engine progress: \(progress)"
-            label.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
-            label.textColor = .tertiaryLabel
-            label.numberOfLines = 0
-            activity.addArrangedSubview(label)
+            activity.addArrangedSubview(note("Engine progress: \(progress)"))
+        }
+    }
+
+    private func openLibrary() {
+        let library = SGDownloaderPageFactory.makeLibraryPage()
+        if let navigationController {
+            navigationController.pushViewController(library, animated: true)
+        } else {
+            let navigation = UINavigationController(rootViewController: library)
+            navigation.modalPresentationStyle = .pageSheet
+            present(navigation, animated: true)
         }
     }
 
