@@ -6,6 +6,16 @@
 #import <MediaPlayer/MediaPlayer.h>
 #import "Shared/Player/PlayerState.h"
 
+static NSArray<UIWindow *> *SGDownloaderAllWindows(void) {
+    UIApplication *application = UIApplication.sharedApplication;
+    NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
+    for (UIScene *scene in application.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        [windows addObjectsFromArray:((UIWindowScene *)scene).windows];
+    }
+    return windows;
+}
+
 // Spotify's playlist header keeps its model behind headerController.defaultHeaderViewModel.
 // Model property names have moved between Spotify builds, so this reads only a small allow-list of
 // URL/identity accessors and recursively checks their object values.
@@ -25,7 +35,7 @@ static NSString *SGDownloaderNormalizeURI(NSString *value, NSString *hint, NSStr
     if ([host isEqualToString:@"open.spotify.com"] || [host isEqualToString:@"play.spotify.com"]) {
         NSArray *parts = [components.path componentsSeparatedByString:@"/"];
         for (NSUInteger i = 0; i + 1 < parts.count; i++) {
-            if ([parts[i] isEqualToString:kind] && parts[i + 1].length) {
+            if ([parts[i] isEqualToString:kind] && [(NSString *)parts[i + 1] length] > 0) {
                 return [NSString stringWithFormat:@"spotify:%@:%@", kind, parts[i + 1]];
             }
         }
@@ -256,7 +266,7 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
     if ([spotifyPlayer respondsToSelector:@selector(pause:)]) [(id<SPTPlayer>)spotifyPlayer pause:nil];
 
     [self stopCurrentItemKeepingBar:YES];
-    _trackTitle = title.length ? title : file.deletingPathExtension.lastPathComponent;
+    _trackTitle = title.length ? title : [[file URLByDeletingPathExtension] lastPathComponent];
     _trackArtist = artist ?: @"";
     _trackAlbum = album ?: @"";
     _currentFile = file;
@@ -309,15 +319,12 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
 }
 
 - (void)installBar {
+    NSArray<UIWindow *> *windows = SGDownloaderAllWindows();
     UIWindow *window = nil;
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if (![scene isKindOfClass:UIWindowScene.class]) continue;
-        for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
-            if (candidate.isKeyWindow) { window = candidate; break; }
-        }
-        if (window) break;
+    for (UIWindow *candidate in windows) {
+        if (candidate.isKeyWindow) { window = candidate; break; }
     }
-    if (!window) window = UIApplication.sharedApplication.windows.firstObject;
+    if (!window) window = windows.firstObject;
     if (!window) return;
 
     UIView *sourceBar = SGDownloaderFindNowPlayingBar(window, 0);
@@ -563,7 +570,7 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
         NSString *text = ((UILabel *)view).text;
         if (text.length) [labels addObject:text];
     });
-    NSString *title = labels.firstObject ?: file.deletingPathExtension.lastPathComponent;
+    NSString *title = labels.firstObject ?: [[file URLByDeletingPathExtension] lastPathComponent];
     NSString *artist = labels.count > 1 ? labels[1] : @"";
     NSString *album = @"";
     [[SGDownloaderLocalPlayback shared] playFile:file title:title artist:artist album:album];
@@ -643,8 +650,7 @@ void SGDownloaderApplyDownloadedTrackBadge(UIView *row, UIView *cell) {
 }
 
 void SGDownloaderRefreshVisiblePlaylistBadges(void) {
-    UIApplication *application = UIApplication.sharedApplication;
-    for (UIWindow *window in application.windows) {
+    for (UIWindow *window in SGDownloaderAllWindows()) {
         SGForEachView(window, ^(UIView *view) {
             if ([NSStringFromClass(view.class) containsString:@"ElementCollectionViewCell"]
                 || [NSStringFromClass(view.class) containsString:@"SwipeableTableViewCell"]) {
