@@ -443,6 +443,9 @@ public final class SGDownloaderBridge: NSObject {
             do {
                 try self.start()
                 guard let manager = self.manager else { throw self.error("Downloader is unavailable.") }
+                // The Spotify URL resolver must be prepared before handleUrlJson, but the
+                // playlist-specific download provider is selected only after the playlist resolves.
+                try self.prepareProvider(Self.requiredMetadataProviderID, manager: manager)
                 let raw = try manager.handleUrlJson(url: uri)
                 guard let data = raw.data(using: .utf8),
                       let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
