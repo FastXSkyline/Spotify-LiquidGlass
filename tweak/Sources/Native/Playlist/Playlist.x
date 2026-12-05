@@ -17,6 +17,8 @@
 #import "Playlist.h"
 #import "Shared/Downloader/Downloader.h"
 
+static void installVitrinePlaylistDownload(UIView *row);
+
 @interface NSObject (SGPlaylistHeader)
 - (NSLayoutConstraint *)headerViewHeightConstraint;
 - (NSLayoutConstraint *)layoutGuideHeightConstraint;
