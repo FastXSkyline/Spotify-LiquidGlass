@@ -30,7 +30,7 @@ static char kSGDownloaderContainer;
     _title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     _title.textColor = UIColor.whiteColor;
     _detail = [UILabel new];
-    _detail.text = @"Save to Vitrine Downloads";
+    _detail.text = @"Uses YouTube Music · saves to Vitrine Downloads";
     _detail.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
     _detail.textColor = [UIColor colorWithWhite:1 alpha:0.72];
     UIStackView *labels = [[UIStackView alloc] initWithArrangedSubviews:@[_title, _detail]];
@@ -54,17 +54,41 @@ static char kSGDownloaderContainer;
     return self;
 }
 
+- (void)updateProgressMessage:(NSString *)message success:(BOOL)success finished:(BOOL)finished {
+    if (message.length) _detail.text = message;
+    _detail.textColor = finished
+        ? (success ? UIColor.systemGreenColor : UIColor.systemRedColor)
+        : UIColor.secondaryLabelColor;
+    self.userInteractionEnabled = finished;
+    self.accessibilityValue = message;
+}
+
 - (void)download {
     SPTPlayerState *state = SGPlayerState();
     SPTPlayerTrack *track = state.track;
     NSString *uri = track ? SGURIString(track.URI) : nil;
-    if (!uri.length) { _detail.text = @"No Spotify track is playing"; return; }
+    if (!uri.length) {
+        _detail.text = @"No Spotify track is playing";
+        _detail.textColor = UIColor.systemRedColor;
+        return;
+    }
     NSString *title = track.trackTitle ?: @"Unknown track";
     NSString *album = track.metadata[@"album_name"] ?: track.metadata[@"album"] ?: @"";
     int64_t durationMs = (int64_t)llround(MAX(state.duration, 0) * 1000.0);
-    _detail.text = @"Added to Downloads";
-    [[SGDownloaderBridge shared] queueTrackWithURI:uri title:title artist:track.artistName ?: @"" album:album durationMs:durationMs];
-    SGLog(@"downloader: queued current track %@", title);
+    _detail.text = @"Preparing extensions…";
+    _detail.textColor = UIColor.secondaryLabelColor;
+    self.userInteractionEnabled = NO;
+
+    __weak typeof(self) weakSelf = self;
+    [[SGDownloaderBridge shared] queueTrackWithURI:uri
+                                             title:title
+                                            artist:track.artistName ?: @""
+                                             album:album
+                                        durationMs:durationMs
+                                          progress:^(NSString * _Nullable message, BOOL success, BOOL finished) {
+        [weakSelf updateProgressMessage:message success:success finished:finished];
+    }];
+    SGLog(@"downloader: requested current track %@", title);
 }
 @end
 
@@ -103,16 +127,21 @@ static void SGDownloaderInstall(UIViewController *menu) {
     const CGFloat rowHeight = 64;
     UIView *wrapper = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, previousHeight + rowHeight)];
     wrapper.backgroundColor = UIColor.clearColor;
+
+    // Place the download action before Spotify's original header. Some player-menu versions
+    // give their existing header a large measured height; appending our row after it made the
+    // action appear below a long blank region.
+    row.frame = CGRectMake(0, 0, width, rowHeight);
+    [wrapper addSubview:row];
+
     if (header && header != row && header != container) {
         CGRect frame = header.frame;
-        frame.origin = CGPointZero;
+        frame.origin = CGPointMake(0, rowHeight);
         frame.size.width = width;
         frame.size.height = previousHeight;
         header.frame = frame;
         [wrapper addSubview:header];
     }
-    row.frame = CGRectMake(0, previousHeight, width, rowHeight);
-    [wrapper addSubview:row];
     table.tableHeaderView = wrapper;
     objc_setAssociatedObject(menu, &kSGDownloaderContainer, wrapper, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [table invalidateIntrinsicContentSize];
