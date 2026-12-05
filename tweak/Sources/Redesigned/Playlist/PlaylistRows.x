@@ -117,6 +117,7 @@ static BOOL applyRow(UIView *cell) {
 
     applyHairline(row, leading);
     SGDownloaderApplyDownloadedTrackBadge(row, cell);
+    SGDownloaderAttachOfflinePlaybackToCell(cell);
     return YES;
 }
 
