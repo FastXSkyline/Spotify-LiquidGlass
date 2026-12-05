@@ -1,8 +1,50 @@
 import Foundation
 import Security
 import UIKit
+import AuthenticationServices
 
 private let SGDownloaderChanged = Notification.Name("com.vitrine.downloader.changed")
+
+
+/// Presents provider verification in Safari's shared authentication context and
+/// captures the one-time signed-session callback inside the Spotify process.
+private final class SGDownloaderVerificationSession: NSObject, ASWebAuthenticationPresentationContextProviding {
+    static let shared = SGDownloaderVerificationSession()
+    private var activeSession: ASWebAuthenticationSession?
+
+    func start(url: URL, callbackScheme: String, completion: @escaping (URL?, Error?) -> Void) {
+        DispatchQueue.main.async {
+            guard self.activeSession == nil else {
+                completion(nil, NSError(domain: "VitrineDownloader.Verification", code: 1,
+                                        userInfo: [NSLocalizedDescriptionKey: "A provider verification window is already open."]))
+                return
+            }
+
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { [weak self] callbackURL, error in
+                self?.activeSession = nil
+                completion(callbackURL, error)
+            }
+            session.presentationContextProvider = self
+            // Reuse Safari cookies so the provider's anti-bot/security page
+            // sees the same browser session instead of a fresh ephemeral one.
+            session.prefersEphemeralWebBrowserSession = false
+            self.activeSession = session
+            if !session.start() {
+                self.activeSession = nil
+                completion(nil, NSError(domain: "VitrineDownloader.Verification", code: 2,
+                                        userInfo: [NSLocalizedDescriptionKey: "iOS could not present the provider verification page."]))
+            }
+        }
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let active = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return active?.windows.first { $0.isKeyWindow }
+            ?? active?.windows.first
+            ?? ASPresentationAnchor()
+    }
+}
 
 @objc(SGDownloaderBridge)
 public final class SGDownloaderBridge: NSObject {
@@ -319,6 +361,114 @@ public final class SGDownloaderBridge: NSObject {
         return indexedFile(forTrackID: id)
     }
 
+
+    private func isVerificationRequired(_ result: [String: Any]?, raw: String) -> Bool {
+        let kind = (result?["error_type"] as? String ?? "").lowercased()
+        if kind == "verification_required" || kind == "verify_required" { return true }
+        let message = [
+            result?["error"] as? String ?? "",
+            result?["error_message"] as? String ?? "",
+            result?["message"] as? String ?? "",
+            raw
+        ].joined(separator: " ").lowercased()
+        return message.contains("verification_required")
+            || message.contains("verify_required")
+            || message.contains("verification required before download")
+            || message.contains("needs signed-session verification")
+    }
+
+    /// Completes the upstream SpotiFLAC signed-session challenge for one provider.
+    /// The callback is state-checked by the Rust AuthRegistry before the grant is accepted.
+    private func completeProviderVerification(
+        manager: ExtensionManager,
+        providerID: String,
+        progress: ((String?, Bool, Bool) -> Void)?
+    ) throws {
+        let pendingJSON = try manager.getExtensionPendingAuthJson(extensionId: providerID)
+        guard let pendingData = pendingJSON.data(using: .utf8),
+              let pending = try? JSONSerialization.jsonObject(with: pendingData) as? [String: Any],
+              let authString = pending["auth_url"] as? String,
+              let authURL = URL(string: authString),
+              authURL.scheme?.lowercased() == "https" else {
+            throw error("No valid verification page was returned by (providerDisplayName(providerID)). Retry the download; the provider may have expired its challenge.")
+        }
+
+        guard let callbackString = pending["callback_url"] as? String,
+              let callbackTemplate = URL(string: callbackString),
+              let callbackScheme = callbackTemplate.scheme,
+              !callbackScheme.isEmpty else {
+            throw error("The (providerDisplayName(providerID)) verification challenge did not provide a callback URL.")
+        }
+
+        emitProgress("Opening (providerDisplayName(providerID)) security verification…", to: progress)
+        let semaphore = DispatchSemaphore(value: 0)
+        let callbackLock = NSLock()
+        var receivedCallback: URL?
+        var callbackError: Error?
+
+        SGDownloaderVerificationSession.shared.start(
+            url: authURL,
+            callbackScheme: callbackScheme
+        ) { callbackURL, sessionError in
+            callbackLock.lock()
+            receivedCallback = callbackURL
+            callbackError = sessionError
+            callbackLock.unlock()
+            semaphore.signal()
+        }
+
+        guard semaphore.wait(timeout: .now() + 180) == .success else {
+            throw error("(providerDisplayName(providerID)) verification timed out. Complete the security check and try again.")
+        }
+
+        callbackLock.lock()
+        let callbackURL = receivedCallback
+        let sessionError = callbackError
+        callbackLock.unlock()
+
+        if let sessionError {
+            throw error("(providerDisplayName(providerID)) verification was not completed: (sessionError.localizedDescription)")
+        }
+        guard let callbackURL,
+              callbackURL.scheme?.caseInsensitiveCompare(callbackScheme) == .orderedSame else {
+            throw error("(providerDisplayName(providerID)) did not return a valid verification callback.")
+        }
+
+        let callbackHost = (callbackURL.host ?? "").lowercased()
+        guard callbackHost == "session-grant" else {
+            throw error("Unexpected (providerDisplayName(providerID)) callback route: (callbackHost.isEmpty ? callbackURL.absoluteString : callbackHost)")
+        }
+
+        let queryItems = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let state = queryItems.first { $0.name == "state" }?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let grant = (
+            queryItems.first { $0.name == "grant" }?.value
+                ?? queryItems.first { $0.name == "code" }?.value
+                ?? ""
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !state.isEmpty, !grant.isEmpty else {
+            throw error("(providerDisplayName(providerID)) returned an incomplete verification callback.")
+        }
+
+        let environment = manager.environment()
+        let resolvedID = try environment.resolveCallbackState(state: state)
+        guard resolvedID.caseInsensitiveCompare(providerID) == .orderedSame else {
+            throw error("The verification callback belongs to (resolvedID), not (providerID).")
+        }
+        try environment.setSessionGrant(extensionId: resolvedID, grant: grant)
+
+        let actionResponse = try manager.invokeAction(extensionId: resolvedID, action: "completeGrant")
+        guard let actionData = actionResponse.data(using: .utf8),
+              let actionResult = try? JSONSerialization.jsonObject(with: actionData) as? [String: Any],
+              actionResult["success"] as? Bool == true else {
+            let detail = (try? JSONSerialization.jsonObject(with: Data(actionResponse.utf8)) as? [String: Any])?["error"] as? String
+                ?? String(actionResponse.prefix(220))
+            throw error("(providerDisplayName(providerID)) rejected the verification grant: (detail)")
+        }
+
+        emitProgress("(providerDisplayName(providerID)) verified · retrying download…", to: progress)
+    }
+
     private func actionableDownloadError(_ message: String) -> String {
         if message.localizedCaseInsensitiveContains("no extension found to handle URL") {
             return "Spotify Web could not resolve this Spotify link. The required resolver must be installed and enabled; check the extension registry connection, then retry. Details: \(message)"
@@ -378,9 +528,39 @@ public final class SGDownloaderBridge: NSObject {
             ]
             do {
                 let data = try JSONSerialization.data(withJSONObject: request, options: [.sortedKeys])
-                let raw = try manager.downloadByStrategy(requestJson: String(data: data, encoding: .utf8) ?? "{}")
-                let resultData = raw.data(using: .utf8) ?? Data()
-                let result = (try? JSONSerialization.jsonObject(with: resultData)) as? [String: Any]
+                let requestJSON = String(data: data, encoding: .utf8) ?? "{}"
+                var raw = try manager.downloadByStrategy(requestJson: requestJSON)
+                var resultData = raw.data(using: .utf8) ?? Data()
+                var result = (try? JSONSerialization.jsonObject(with: resultData)) as? [String: Any]
+
+                // SpotiFLAC reports signed-session challenges as a structured
+                // verification_required result. Complete that provider's browser
+                // challenge once, then retry the exact same download request.
+                if self.isVerificationRequired(result, raw: raw) {
+                    let challengeProvider = (result?["service"] as? String)
+                        ?? (result?["provider_id"] as? String)
+                        ?? provider
+                    guard Self.losslessProviderIDs.contains(challengeProvider) else {
+                        throw self.error("The download requires verification for an unknown provider: (challengeProvider)")
+                    }
+                    self.update(itemID, title, "Verification Required", "Complete the (self.providerDisplayName(challengeProvider)) security check…")
+                    try self.completeProviderVerification(
+                        manager: manager,
+                        providerID: challengeProvider,
+                        progress: progress
+                    )
+                    raw = try manager.downloadByStrategy(requestJson: requestJSON)
+                    resultData = raw.data(using: .utf8) ?? Data()
+                    result = (try? JSONSerialization.jsonObject(with: resultData)) as? [String: Any]
+                }
+
+                if self.isVerificationRequired(result, raw: raw) {
+                    let message = "(providerName) still requires verification after the security check. The provider may have rejected this session; try again later or select the other lossless provider."
+                    self.update(itemID, title, "Failed", message)
+                    self.emitProgress("Failed · (message)", success: false, finished: true, to: progress)
+                    return
+                }
+
                 let ok = result?["success"] as? Bool ?? false
                 let savedPath = (result?["file_path"] as? String) ?? (result?["path"] as? String) ?? ""
                 let savedURL = savedPath.hasPrefix("file://")
@@ -395,6 +575,7 @@ public final class SGDownloaderBridge: NSObject {
                     self.emitProgress("Downloaded · \(savedURL.lastPathComponent)", success: true, finished: true, to: progress)
                 } else {
                     let message = (result?["error"] as? String)
+                        ?? (result?["error_message"] as? String)
                         ?? (result?["message"] as? String)
                         ?? (ok ? "The engine reported success but no audio file was found in Vitrine Downloads. Path: \(savedPath)" : raw)
                     self.update(itemID, title, "Failed", message)
