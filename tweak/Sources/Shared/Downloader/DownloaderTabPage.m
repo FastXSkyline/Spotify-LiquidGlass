@@ -543,7 +543,9 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
     for (UIView *view = touch.view; view && view != self.cell; view = view.superview) {
         NSString *className = NSStringFromClass(view.class);
         NSString *identifier = view.accessibilityIdentifier ?: @"";
-        if ([className containsString:@"ContextMenuButton"] || [identifier containsString:@"ContextMenuButton"]) return NO;
+        if ([view isKindOfClass:UIControl.class]
+            || [className containsString:@"ContextMenuButton"]
+            || [identifier containsString:@"ContextMenuButton"]) return NO;
     }
     return YES;
 }
