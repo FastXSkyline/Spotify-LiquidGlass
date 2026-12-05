@@ -298,6 +298,15 @@ static void installVitrinePlaylistDownload(UIView *row) {
 // height, so a cell can only close up where the layout asks it how tall it wants to be; if it
 // never asks, the log stays quiet and the pills stay.
 %hook _TtC35ListUXPlatform_FreeTierPlaylistImpl25ElementCollectionViewCell
+- (void)layoutSubviews {
+    %orig;
+    UIView *cell = (UIView *)self;
+    if (!playlistHeaderOf(cell)) return;
+    UIView *row = SGFindIdentifier(cell, @"Encore.ListRow", NULL)
+        ?: SGFindIdentifier(cell, @"Track.Row", NULL);
+    if (row) SGDownloaderApplyDownloadedTrackBadge(row, cell);
+}
+
 - (UICollectionViewLayoutAttributes *)preferredLayoutAttributesFittingAttributes:(UICollectionViewLayoutAttributes *)attributes {
     UICollectionViewLayoutAttributes *result = %orig;
     if (!SGHidden(SGHidePlaylistPills)
