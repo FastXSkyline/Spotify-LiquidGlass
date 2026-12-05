@@ -390,17 +390,17 @@ public final class SGDownloaderBridge: NSObject {
               let authString = pending["auth_url"] as? String,
               let authURL = URL(string: authString),
               authURL.scheme?.lowercased() == "https" else {
-            throw error("No valid verification page was returned by (providerDisplayName(providerID)). Retry the download; the provider may have expired its challenge.")
+            throw error("No valid verification page was returned by \(providerDisplayName(providerID)). Retry the download; the provider may have expired its challenge.")
         }
 
         guard let callbackString = pending["callback_url"] as? String,
               let callbackTemplate = URL(string: callbackString),
               let callbackScheme = callbackTemplate.scheme,
               !callbackScheme.isEmpty else {
-            throw error("The (providerDisplayName(providerID)) verification challenge did not provide a callback URL.")
+            throw error("The \(providerDisplayName(providerID)) verification challenge did not provide a callback URL.")
         }
 
-        emitProgress("Opening (providerDisplayName(providerID)) security verification…", to: progress)
+        emitProgress("Opening \(providerDisplayName(providerID)) security verification…", to: progress)
         let semaphore = DispatchSemaphore(value: 0)
         let callbackLock = NSLock()
         var receivedCallback: URL?
@@ -418,7 +418,7 @@ public final class SGDownloaderBridge: NSObject {
         }
 
         guard semaphore.wait(timeout: .now() + 180) == .success else {
-            throw error("(providerDisplayName(providerID)) verification timed out. Complete the security check and try again.")
+            throw error("\(providerDisplayName(providerID)) verification timed out. Complete the security check and try again.")
         }
 
         callbackLock.lock()
@@ -427,16 +427,16 @@ public final class SGDownloaderBridge: NSObject {
         callbackLock.unlock()
 
         if let sessionError {
-            throw error("(providerDisplayName(providerID)) verification was not completed: (sessionError.localizedDescription)")
+            throw error("\(providerDisplayName(providerID)) verification was not completed: \(sessionError.localizedDescription)")
         }
         guard let callbackURL,
               callbackURL.scheme?.caseInsensitiveCompare(callbackScheme) == .orderedSame else {
-            throw error("(providerDisplayName(providerID)) did not return a valid verification callback.")
+            throw error("\(providerDisplayName(providerID)) did not return a valid verification callback.")
         }
 
         let callbackHost = (callbackURL.host ?? "").lowercased()
         guard callbackHost == "session-grant" else {
-            throw error("Unexpected (providerDisplayName(providerID)) callback route: (callbackHost.isEmpty ? callbackURL.absoluteString : callbackHost)")
+            throw error("Unexpected \(providerDisplayName(providerID)) callback route: \(callbackHost.isEmpty ? callbackURL.absoluteString : callbackHost)")
         }
 
         let queryItems = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -447,13 +447,13 @@ public final class SGDownloaderBridge: NSObject {
                 ?? ""
         ).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !state.isEmpty, !grant.isEmpty else {
-            throw error("(providerDisplayName(providerID)) returned an incomplete verification callback.")
+            throw error("\(providerDisplayName(providerID)) returned an incomplete verification callback.")
         }
 
         let environment = manager.environment()
         let resolvedID = try environment.resolveCallbackState(state: state)
         guard resolvedID.caseInsensitiveCompare(providerID) == .orderedSame else {
-            throw error("The verification callback belongs to (resolvedID), not (providerID).")
+            throw error("The verification callback belongs to \(resolvedID), not \(providerID).")
         }
         try environment.setSessionGrant(extensionId: resolvedID, grant: grant)
 
@@ -463,10 +463,10 @@ public final class SGDownloaderBridge: NSObject {
               actionResult["success"] as? Bool == true else {
             let detail = (try? JSONSerialization.jsonObject(with: Data(actionResponse.utf8)) as? [String: Any])?["error"] as? String
                 ?? String(actionResponse.prefix(220))
-            throw error("(providerDisplayName(providerID)) rejected the verification grant: (detail)")
+            throw error("\(providerDisplayName(providerID)) rejected the verification grant: \(detail)")
         }
 
-        emitProgress("(providerDisplayName(providerID)) verified · retrying download…", to: progress)
+        emitProgress("\(providerDisplayName(providerID)) verified · retrying download…", to: progress)
     }
 
     private func actionableDownloadError(_ message: String) -> String {
@@ -541,9 +541,9 @@ public final class SGDownloaderBridge: NSObject {
                         ?? (result?["provider_id"] as? String)
                         ?? provider
                     guard Self.losslessProviderIDs.contains(challengeProvider) else {
-                        throw self.error("The download requires verification for an unknown provider: (challengeProvider)")
+                        throw self.error("The download requires verification for an unknown provider: \(challengeProvider)")
                     }
-                    self.update(itemID, title, "Verification Required", "Complete the (self.providerDisplayName(challengeProvider)) security check…")
+                    self.update(itemID, title, "Verification Required", "Complete the \(self.providerDisplayName(challengeProvider)) security check…")
                     try self.completeProviderVerification(
                         manager: manager,
                         providerID: challengeProvider,
@@ -555,9 +555,9 @@ public final class SGDownloaderBridge: NSObject {
                 }
 
                 if self.isVerificationRequired(result, raw: raw) {
-                    let message = "(providerName) still requires verification after the security check. The provider may have rejected this session; try again later or select the other lossless provider."
+                    let message = "\(providerName) still requires verification after the security check. The provider may have rejected this session; try again later or select the other lossless provider."
                     self.update(itemID, title, "Failed", message)
-                    self.emitProgress("Failed · (message)", success: false, finished: true, to: progress)
+                    self.emitProgress("Failed · \(message)", success: false, finished: true, to: progress)
                     return
                 }
 
