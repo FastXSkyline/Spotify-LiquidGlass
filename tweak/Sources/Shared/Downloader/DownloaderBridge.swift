@@ -13,7 +13,11 @@ public final class SGDownloaderBridge: NSObject {
     private let downloadQueue = DispatchQueue(label: "com.vitrine.downloader.downloads", qos: .utility)
     private let lock = NSLock()
     private static let providerRegistryURL = "https://raw.githubusercontent.com/mornyeapp/Mornye-Extension/main/registry.json"
-    private static let requiredProviderIDs = ["spotify-web", "ytmusic-spotiflac"]
+    private static let requiredProviderIDs = ["spotify-web", "tidal-web", "deezer"]
+    private static let singleProviderKey = "vitrine.downloader.singleProvider"
+    private static let playlistProviderKey = "vitrine.downloader.playlistProvider"
+    private static let qualityKey = "vitrine.downloader.quality"
+    private static let trackIndexKey = "vitrine.downloader.track-index.v1"
 
     private var manager: ExtensionManager?
     private var repository: ExtensionRepository?
@@ -216,11 +220,69 @@ public final class SGDownloaderBridge: NSObject {
             }
         }
 
-        // Installing an extension does not make it part of the strategy's selection order.
-        // The engine only tries download extensions listed in this priority array.
-        try manager.setProviderPriority(kind: "download", ids: ["ytmusic-spotiflac"])
+        // Both selected providers are lossless sources. TIDAL is tried first by default, then Deezer.
+        // YT Music is deliberately excluded from the lossless order: its manifest only advertises
+        // Opus/M4A and must not silently replace a lossless request with a lower-quality file.
+        let preferred = selectedProvider(forPlaylist: false)
+        let fallback = preferred == "deezer" ? "tidal-web" : "deezer"
+        try manager.setProviderPriority(kind: "download", ids: [preferred, fallback])
         try manager.setProviderPriority(kind: "metadata", ids: ["spotify-web"])
-        NSLog("[VitrineDownloader] Provider order set: YouTube Music downloads, Spotify metadata")
+        NSLog("[VitrineDownloader] Lossless provider order set: %@ -> %@", preferred, fallback)
+    }
+
+    private func selectedProvider(forPlaylist: Bool) -> String {
+        let key = forPlaylist ? Self.playlistProviderKey : Self.singleProviderKey
+        let value = UserDefaults.standard.string(forKey: key) ?? "tidal-web"
+        return ["tidal-web", "deezer"].contains(value) ? value : "tidal-web"
+    }
+
+    private func selectedQuality() -> String {
+        let value = UserDefaults.standard.string(forKey: Self.qualityKey) ?? "HI_RES_LOSSLESS"
+        return ["HI_RES_LOSSLESS", "LOSSLESS", "HIGH"].contains(value) ? value : "HI_RES_LOSSLESS"
+    }
+
+    private func providerDisplayName(_ id: String) -> String {
+        switch id {
+        case "tidal-web": return "TIDAL"
+        case "deezer": return "Deezer"
+        default: return id
+        }
+    }
+
+    private func trackIndex() -> [String: [String: String]] {
+        UserDefaults.standard.dictionary(forKey: Self.trackIndexKey) as? [String: [String: String]] ?? [:]
+    }
+
+    private func recordDownloadedTrack(_ id: String, title: String, artist: String, album: String, file: URL) {
+        lock.lock()
+        var index = trackIndex()
+        index[id] = [
+            "path": file.path,
+            "title": title,
+            "artist": artist,
+            "album": album,
+            "fileName": file.lastPathComponent
+        ]
+        UserDefaults.standard.set(index, forKey: Self.trackIndexKey)
+        lock.unlock()
+    }
+
+    private func indexedFile(forTrackID id: String) -> URL? {
+        guard let entry = trackIndex()[id], let path = entry["path"] else { return nil }
+        let file = URL(fileURLWithPath: path)
+        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+    }
+
+    @objc(isTrackDownloadedURI:)
+    public func isTrackDownloadedURI(_ uri: String) -> Bool {
+        guard let id = spotifyTrackID(uri) else { return false }
+        return indexedFile(forTrackID: id) != nil
+    }
+
+    @objc(localFileURLForTrackURI:)
+    public func localFileURLForTrackURI(_ uri: String) -> URL? {
+        guard let id = spotifyTrackID(uri) else { return nil }
+        return indexedFile(forTrackID: id)
     }
 
     private func actionableDownloadError(_ message: String) -> String {
@@ -244,6 +306,8 @@ public final class SGDownloaderBridge: NSObject {
         _ track: [String: Any],
         manager: ExtensionManager,
         itemID suppliedItemID: String? = nil,
+        service: String? = nil,
+        quality: String? = nil,
         progress: ((String?, Bool, Bool) -> Void)? = nil
     ) {
         let itemID = suppliedItemID ?? UUID().uuidString
@@ -261,18 +325,21 @@ public final class SGDownloaderBridge: NSObject {
         let album = (track["album_name"] as? String) ?? ""
         let cover = (track["cover_url"] as? String) ?? ""
         let duration = (track["duration_ms"] as? NSNumber)?.int64Value ?? 0
-        update(itemID, title, "Queued", "Waiting for the YouTube Music download extension…")
-        emitProgress("Queued · YouTube Music extension selected", to: progress)
+        let provider = service ?? selectedProvider(forPlaylist: false)
+        let requestQuality = quality ?? selectedQuality()
+        let providerName = providerDisplayName(provider)
+        update(itemID, title, "Queued", "Waiting for \(providerName) · lossless quality…")
+        emitProgress("Queued · \(providerName) selected", to: progress)
         downloadQueue.async {
-            self.update(itemID, title, "Downloading", "Downloading with YouTube Music extension…")
-            self.emitProgress("Downloading with YouTube Music extension…", to: progress)
+            self.update(itemID, title, "Downloading", "Downloading with \(providerName)…")
+            self.emitProgress("Downloading with \(providerName)…", to: progress)
             let request: [String: Any] = [
                 "spotify_id": spotifyID, "track_name": title, "artist_name": artist,
                 "album_name": album, "cover_url": cover, "duration_ms": duration,
                 "output_dir": self.downloadDir, "item_id": itemID,
-                // YouTube Music advertises the "best" quality (Opus/M4A), not lossless FLAC.
-                "quality": "best", "embed_metadata": true,
-                "use_extensions": true, "use_fallback": true, "network_concurrency_limit": 2
+                "service": provider, "quality": requestQuality,
+                "embed_metadata": true, "use_extensions": true, "use_fallback": true,
+                "network_concurrency_limit": 2
             ]
             do {
                 let data = try JSONSerialization.data(withJSONObject: request, options: [.sortedKeys])
@@ -287,7 +354,8 @@ public final class SGDownloaderBridge: NSObject {
                 let fileExists = savedURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
 
                 if ok && fileExists, let savedURL {
-                    let detail = "Saved to Vitrine Downloads · \(savedURL.lastPathComponent)"
+                    self.recordDownloadedTrack(spotifyID, title: title, artist: artist, album: album, file: savedURL)
+                    let detail = "Saved as \(savedURL.pathExtension.uppercased()) · \(savedURL.lastPathComponent)"
                     self.update(itemID, title, "Completed", detail)
                     self.emitProgress("Downloaded · \(savedURL.lastPathComponent)", success: true, finished: true, to: progress)
                 } else {
@@ -330,12 +398,55 @@ public final class SGDownloaderBridge: NSObject {
                     ["spotify_id": id, "name": title, "artists": artist, "album_name": album, "duration_ms": durationMs],
                     manager: manager,
                     itemID: activityID,
+                    service: self.selectedProvider(forPlaylist: false),
+                    quality: self.selectedQuality(),
                     progress: progress
                 )
             } catch {
                 let message = self.actionableDownloadError(error.localizedDescription)
                 self.update(activityID, title, "Failed", message)
                 self.emitProgress("Failed · \(message)", success: false, finished: true, to: progress)
+            }
+        }
+    }
+
+    @objc(queuePlaylistWithURI:title:)
+    public func queuePlaylist(uri: String, title: String) {
+        engineQueue.async {
+            let batchID = UUID().uuidString
+            self.update(batchID, title, "Preparing", "Resolving the Spotify playlist…")
+            do {
+                try self.start()
+                guard let manager = self.manager else { throw self.error("Downloader is unavailable.") }
+                try self.ensureRequiredProviders(manager: manager)
+                let raw = try manager.handleUrlJson(url: uri)
+                guard let data = raw.data(using: .utf8),
+                      let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw self.error("Spotify Web returned invalid playlist metadata.")
+                }
+                if result["success"] as? Bool == false {
+                    throw self.error((result["error"] as? String) ?? "Spotify could not resolve this playlist.")
+                }
+                let tracks = (result["tracks"] as? [[String: Any]])
+                    ?? (result["track_list"] as? [[String: Any]])
+                    ?? ((result["playlist"] as? [String: Any])?["tracks"] as? [[String: Any]])
+                    ?? []
+                guard !tracks.isEmpty else {
+                    throw self.error("Spotify Web returned no playable tracks for this playlist.")
+                }
+                let playlistName = (result["name"] as? String)
+                    ?? ((result["playlist_info"] as? [String: Any])?["name"] as? String)
+                    ?? title
+                let provider = self.selectedProvider(forPlaylist: true)
+                let quality = self.selectedQuality()
+                let providerName = self.providerDisplayName(provider)
+                self.update(batchID, playlistName, "Queued", "\(tracks.count) tracks · \(providerName) · maximum available lossless")
+                NSLog("[VitrineDownloader] Queued playlist %@ with %lu tracks via %@", playlistName, tracks.count, provider)
+                for track in tracks {
+                    self.enqueue(track, manager: manager, service: provider, quality: quality)
+                }
+            } catch {
+                self.update(batchID, title, "Failed", self.actionableDownloadError(error.localizedDescription))
             }
         }
     }
@@ -354,10 +465,14 @@ public final class SGDownloaderBridge: NSObject {
                 let tracks: [[String: Any]]
                 if let track = json["track"] as? [String: Any] { tracks = [track] }
                 else if let list = json["tracks"] as? [[String: Any]] { tracks = list }
+                else if let list = json["track_list"] as? [[String: Any]] { tracks = list }
                 else if let artist = json["artist"] as? [String: Any], let list = artist["top_tracks"] as? [[String: Any]] { tracks = list }
                 else { tracks = [] }
                 guard !tracks.isEmpty else { throw self.error("The link handler returned no tracks.") }
-                tracks.forEach { self.enqueue($0, manager: manager) }
+                let playlist = (json["type"] as? String) == "playlist"
+                let provider = self.selectedProvider(forPlaylist: playlist)
+                let quality = self.selectedQuality()
+                tracks.forEach { self.enqueue($0, manager: manager, service: provider, quality: quality) }
                 DispatchQueue.main.async { completion(nil) }
             } catch {
                 let message = self.actionableDownloadError(error.localizedDescription)
@@ -476,6 +591,11 @@ public final class SGDownloaderBridge: NSObject {
                     throw self.error("Refusing to delete a file outside Vitrine Downloads.")
                 }
                 try FileManager.default.removeItem(at: target)
+                self.lock.lock()
+                var index = self.trackIndex()
+                index = index.filter { $0.value["path"] != target.path }
+                UserDefaults.standard.set(index, forKey: Self.trackIndexKey)
+                self.lock.unlock()
                 DispatchQueue.main.async { completion(nil) }
             } catch {
                 DispatchQueue.main.async { completion(error.localizedDescription) }
