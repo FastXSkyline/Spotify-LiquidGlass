@@ -18,7 +18,9 @@ env:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    # Apple Silicon; do not install Homebrew LLVM (Xcode already ships libclang).
+    runs-on: macos-26
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
         with:
@@ -37,33 +39,64 @@ jobs:
           path: theos
           submodules: recursive
 
-      - name: Install tools
+      - name: Install minimal build tools and configure Xcode libclang
+        timeout-minutes: 15
         run: |
-          brew install make dpkg ldid llvm
+          set -euxo pipefail
+          brew install make dpkg ldid
+          CLANG_BIN="$(xcrun --find clang)"
+          TOOLCHAIN_USR="$(cd "$(dirname "$CLANG_BIN")/.." && pwd)"
+          LIBCLANG_PATH="$TOOLCHAIN_USR/lib"
+          if [[ ! -s "$LIBCLANG_PATH/libclang.dylib" ]]; then
+            echo "::error::Xcode libclang was not found at $LIBCLANG_PATH"
+            find "$TOOLCHAIN_USR" -maxdepth 4 -name libclang.dylib -print
+            exit 1
+          fi
+          echo "LIBCLANG_PATH=$LIBCLANG_PATH" >> "$GITHUB_ENV"
+          gmake --version
+          dpkg-deb --version
+          ldid -h >/dev/null 2>&1 || true
+          echo "Using Xcode libclang: $LIBCLANG_PATH/libclang.dylib"
+
+      - name: Install Rust and IPA injection tools
+        timeout-minutes: 15
+        run: |
+          set -euxo pipefail
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-            export PATH="$HOME/.cargo/bin:$PATH"
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
           fi
           rustup toolchain install 1.99.0 --profile minimal
           rustup default 1.99.0
           rustup target add aarch64-apple-ios
           python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
+          command -v cyan
 
       - uses: actions/cache@v4
         with:
           path: vendor/spotiflac-engine/rust_backend/target
-          key: ${{ runner.os }}-spotiflac-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-spotiflac-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-spotiflac-
+            ${{ runner.os }}-${{ runner.arch }}-spotiflac-
 
-      - name: Download IPA
+      - name: Download and validate Spotify IPA
+        timeout-minutes: 15
+        env:
+          IPA_URL: ${{ inputs.ipa_url }}
         run: |
+          set -euxo pipefail
           mkdir -p ipa
-          curl -fsSL "${{ inputs.ipa_url }}" -o ipa/spotify.ipa
-          case "$(file --mime-type -b ipa/spotify.ipa)" in application/zip|application/x-ios-app) ;; *) echo "::error::Not an IPA"; exit 1 ;; esac
+          curl --fail --location --retry 3 --retry-delay 2 "$IPA_URL" -o ipa/spotify.ipa
+          case "$(file --mime-type -b ipa/spotify.ipa)" in
+            application/zip|application/x-ios-app) ;;
+            *) echo "::error::The supplied URL did not return an IPA archive"; exit 1 ;;
+          esac
+          unzip -tq ipa/spotify.ipa
 
-      - run: make release
+      - name: Build Vitrine IPA
+        timeout-minutes: 90
+        run: make release
 
       - uses: actions/upload-artifact@v5
         if: inputs.upload_method != 'filebin'
