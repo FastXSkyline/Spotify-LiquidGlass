@@ -1,0 +1,44 @@
+name: Validate SpotiFLAC Rust engine (Windows)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.gitmodules'
+      - 'vendor/spotiflac-engine'
+      - 'scripts/build-downloader-engine.sh'
+      - '.github/workflows/spotiflac-rust.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: spotiflac-rust-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-self-hosted-rust-check:
+    name: Windows self-hosted Rust check
+    runs-on: [self-hosted, windows, x64]
+    steps:
+      - name: Enable Git long paths on Windows
+        shell: powershell
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Install pinned Rust toolchain
+        shell: powershell
+        run: rustup toolchain install 1.99.0 --profile minimal
+
+      - uses: actions/cache@v4
+        with:
+          path: vendor/spotiflac-engine/rust_backend/target
+          key: ${{ runner.os }}-spotiflac-win-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-spotiflac-win-
+
+      - name: Compile SpotiFLAC mobile crate for Windows
+        shell: powershell
+        working-directory: vendor/spotiflac-engine/rust_backend
+        run: cargo +1.99.0 check --locked -p spotiflac-mobile
