@@ -15,9 +15,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows-self-hosted-rust-check:
-    name: Windows self-hosted Rust check
-    runs-on: [self-hosted, windows, x64]
+  windows-hosted-rust-check:
+    name: Windows hosted Rust check
+    runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - name: Enable Git long paths on Windows
         shell: powershell
