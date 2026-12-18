@@ -18,7 +18,7 @@ env:
 
 jobs:
   build:
-    # Match the validated Apple Silicon toolchain; Intel Homebrew was building ldid dependencies from source.
+    # Apple Silicon; do not install Homebrew LLVM (Xcode already ships libclang).
     runs-on: macos-26
     timeout-minutes: 120
     steps:
@@ -39,14 +39,24 @@ jobs:
           path: theos
           submodules: recursive
 
-      - name: Install build tools
-        timeout-minutes: 20
+      - name: Install minimal build tools and configure Xcode libclang
+        timeout-minutes: 15
         run: |
           set -euxo pipefail
-          brew install make dpkg ldid llvm@20
-          LLVM_PREFIX="$(brew --prefix llvm@20)"
-          test -f "$LLVM_PREFIX/lib/libclang.dylib"
-          echo "LIBCLANG_PATH=$LLVM_PREFIX/lib" >> "$GITHUB_ENV"
+          brew install make dpkg ldid
+          CLANG_BIN="$(xcrun --find clang)"
+          TOOLCHAIN_USR="$(cd "$(dirname "$CLANG_BIN")/.." && pwd)"
+          LIBCLANG_PATH="$TOOLCHAIN_USR/lib"
+          if [[ ! -s "$LIBCLANG_PATH/libclang.dylib" ]]; then
+            echo "::error::Xcode libclang was not found at $LIBCLANG_PATH"
+            find "$TOOLCHAIN_USR" -maxdepth 4 -name libclang.dylib -print
+            exit 1
+          fi
+          echo "LIBCLANG_PATH=$LIBCLANG_PATH" >> "$GITHUB_ENV"
+          gmake --version
+          dpkg-deb --version
+          ldid -h >/dev/null 2>&1 || true
+          echo "Using Xcode libclang: $LIBCLANG_PATH/libclang.dylib"
 
       - name: Install Rust and IPA injection tools
         timeout-minutes: 15
@@ -66,9 +76,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: vendor/spotiflac-engine/rust_backend/target
-          key: ${{ runner.os }}-spotiflac-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-spotiflac-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-spotiflac-
+            ${{ runner.os }}-${{ runner.arch }}-spotiflac-
 
       - name: Download and validate Spotify IPA
         timeout-minutes: 15
