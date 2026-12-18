@@ -73,12 +73,22 @@ jobs:
           python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
           command -v cyan
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: vendor/spotiflac-engine/rust_backend/target
           key: ${{ runner.os }}-${{ runner.arch }}-spotiflac-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-spotiflac-
+
+      - name: Build SpotiFLAC iOS engine and UniFFI bindings
+        timeout-minutes: 45
+        run: ./scripts/build-downloader-engine.sh
+
+      # Persist the expensive Rust build before IPA injection and packaging.
+      - uses: actions/cache/save@v4
+        with:
+          path: vendor/spotiflac-engine/rust_backend/target
+          key: ${{ runner.os }}-${{ runner.arch }}-spotiflac-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
 
       - name: Download and validate Spotify IPA
         timeout-minutes: 15
@@ -95,7 +105,9 @@ jobs:
           unzip -tq ipa/spotify.ipa
 
       - name: Build Vitrine IPA
-        timeout-minutes: 90
+        timeout-minutes: 60
+        env:
+          SG_SPOTIFLAC_PREBUILT: "1"
         run: make release
 
       - uses: actions/upload-artifact@v5
