@@ -84,7 +84,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: vendor/spotiflac-engine/rust_backend/target
-          key: ${{ runner.os }}-spotiflac-ios-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-spotiflac-ios-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
 
       # SGFlagList.m is intentionally generated from the supplied decrypted IPA and gitignored.
       # This validation job has no IPA, so an empty CI-only table lets the linker validate the tweak sources.
