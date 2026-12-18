@@ -65,7 +65,14 @@ sg-audio:
 	@$(MAKE) --no-print-directory -C $(SG_AUDIO) PLATFORM=ios
 
 sg-spotiflac:
-	@../scripts/build-downloader-engine.sh
+	@if [ "$(SG_SPOTIFLAC_PREBUILT)" = "1" ]; then \
+		test -s "$(SG_SPOTIFLAC_LIBRARY)" || { echo "Missing prebuilt SpotiFLAC iOS library." >&2; exit 1; }; \
+		test -s "$(SG_SPOTIFLAC_SWIFT)" || { echo "Missing generated SpotiFLAC Swift bindings." >&2; exit 1; }; \
+		test -s "$(SG_SPOTIFLAC_HEADERS)/SpotiFLACBackendFFI.h" || { echo "Missing generated SpotiFLAC FFI header." >&2; exit 1; }; \
+		echo "Using prebuilt SpotiFLAC engine from CI cache/build step."; \
+	else \
+		../scripts/build-downloader-engine.sh; \
+	fi
 
 # The layers of Sources/ stay apart (scripts/check-layers.sh): an import across them fails the build.
 # A copy of tweak/ made without the scripts beside it builds unchecked.
