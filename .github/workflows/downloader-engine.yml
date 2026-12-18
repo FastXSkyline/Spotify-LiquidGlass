@@ -39,16 +39,32 @@ jobs:
           xcode-version: '26.6'
 
       - name: Install build tools
+        timeout-minutes: 20
         run: |
-          brew install make dpkg ldid llvm
+          set -euxo pipefail
+          brew --version
+          for formula in make dpkg ldid llvm; do
+            if brew list --versions "$formula" >/dev/null 2>&1; then
+              echo "Already installed: $formula"
+            else
+              echo "Installing: $formula"
+              brew install "$formula"
+            fi
+          done
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+
+      - name: Install pinned Rust toolchain
+        timeout-minutes: 10
+        run: |
+          set -euxo pipefail
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
           rustup toolchain install 1.99.0 --profile minimal
-          rustup target add --toolchain 1.99.0 aarch64-apple-ios
-          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+          rustup default 1.99.0
+          rustup target add aarch64-apple-ios
 
       - uses: actions/cache/restore@v4
         with:
@@ -58,6 +74,7 @@ jobs:
             ${{ runner.os }}-spotiflac-ios-
 
       - name: Build SpotiFLAC iOS Rust library and UniFFI bindings
+        timeout-minutes: 45
         run: ./scripts/build-downloader-engine.sh
 
       # Save immediately after the expensive Rust build. A later Theos link failure must not discard this cache.
