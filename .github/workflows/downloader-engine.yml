@@ -20,8 +20,7 @@ env:
 
 jobs:
   build-ios-engine-and-tweak:
-    # Apple Silicon provides Homebrew bottles; Intel currently builds several packages from source.
-    runs-on: macos-26
+    # Apple Silicon provides Homebrew bottles; Xcode already includes libclang for UniFFI.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -38,15 +37,22 @@ jobs:
         with:
           xcode-version: '26.6'
 
-      - name: Install build tools
+      - name: Install minimal build tools and configure Xcode libclang
         timeout-minutes: 15
         run: |
           set -euxo pipefail
           brew --version
           brew install make dpkg ldid
-          LLVM_PREFIX="$(brew --prefix llvm@20)"
-          test -f "$LLVM_PREFIX/lib/libclang.dylib"
-          echo "LIBCLANG_PATH=$LLVM_PREFIX/lib" >> "$GITHUB_ENV"
+          CLANG_BIN="$(xcrun --find clang)"
+          TOOLCHAIN_USR="$(cd "$(dirname "$CLANG_BIN")/.." && pwd)"
+          LIBCLANG_PATH="$TOOLCHAIN_USR/lib"
+          if [[ ! -s "$LIBCLANG_PATH/libclang.dylib" ]]; then
+            echo "::error::Xcode libclang was not found at $LIBCLANG_PATH"
+            find "$TOOLCHAIN_USR" -maxdepth 4 -name libclang.dylib -print
+            exit 1
+          fi
+          echo "LIBCLANG_PATH=$LIBCLANG_PATH" >> "$GITHUB_ENV"
+          echo "Using Xcode libclang: $LIBCLANG_PATH/libclang.dylib"
 
       - name: Install pinned Rust toolchain
         timeout-minutes: 10
@@ -64,9 +70,9 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: vendor/spotiflac-engine/rust_backend/target
-          key: ${{ runner.os }}-spotiflac-ios-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-spotiflac-ios-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-spotiflac-ios-
+            ${{ runner.os }}-${{ runner.arch }}-spotiflac-ios-
 
       - name: Build SpotiFLAC iOS Rust library and UniFFI bindings
         timeout-minutes: 45
