@@ -639,22 +639,12 @@ void SGDownloaderAttachOfflinePlaybackToCell(UIView *cell) {
     SGDownloaderPreserveOfflineInteraction(row);
     SGDownloaderPreserveOfflineInteraction(cell);
 
-    BOOL foundList = NO;
-    for (UIView *parent = cell.superview; parent; parent = parent.superview) {
+    // Stop at the nearest scroll container (which includes table and collection views).
+    // The depth cap protects against accidentally marking the app window on an unfamiliar view tree.
+    NSUInteger depth = 0;
+    for (UIView *parent = cell.superview; parent && depth < 8; parent = parent.superview, depth++) {
         SGDownloaderPreserveOfflineInteraction(parent);
-        if ([parent isKindOfClass:UICollectionView.class] || [parent isKindOfClass:UITableView.class]) {
-            foundList = YES;
-            break;
-        }
-    }
-
-    // A few Spotify builds wrap the list without exposing UITableView/UICollectionView directly.
-    // In that case preserve only a short, local ancestor chain, never the whole app window.
-    if (!foundList) {
-        UIView *parent = cell.superview;
-        for (NSUInteger depth = 0; parent && depth < 3; depth++, parent = parent.superview) {
-            SGDownloaderPreserveOfflineInteraction(parent);
-        }
+        if ([parent isKindOfClass:UIScrollView.class]) break;
     }
 
     static char kOfflineAgentKey;
