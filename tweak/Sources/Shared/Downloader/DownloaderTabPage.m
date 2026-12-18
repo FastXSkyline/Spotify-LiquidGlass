@@ -208,6 +208,43 @@ BOOL SGDownloaderIsDownloadsTabURI(NSString *uri) {
 
 static char kSGDownloaderLocalPlaybackViewKey;
 static char kSGDownloaderLocalPlaybackAgentKey;
+static char kSGDownloaderPreserveInteractionKey;
+
+// Spotify can disable its playlist cell/list after connectivity is lost. Re-enabling those
+// views only during layout is insufficient: the next setter call disables them again.
+// Keep only the ancestor chain of a downloaded row interactive, leaving row controls untouched.
+@interface UIView (SGDownloaderOfflineInteractionGuard)
+- (void)sg_downloader_setUserInteractionEnabled:(BOOL)enabled;
+@end
+
+@implementation UIView (SGDownloaderOfflineInteractionGuard)
+- (void)sg_downloader_setUserInteractionEnabled:(BOOL)enabled {
+    if (!enabled && [objc_getAssociatedObject(self, &kSGDownloaderPreserveInteractionKey) boolValue]) {
+        enabled = YES;
+    }
+    [self sg_downloader_setUserInteractionEnabled:enabled];
+}
+@end
+
+static void SGDownloaderInstallOfflineInteractionGuard(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method original = class_getInstanceMethod(UIView.class, @selector(setUserInteractionEnabled:));
+        Method replacement = class_getInstanceMethod(UIView.class, @selector(sg_downloader_setUserInteractionEnabled:));
+        if (original && replacement) {
+            method_exchangeImplementations(original, replacement);
+        } else {
+            NSLog(@"[VitrineDownloader] Could not install offline interaction guard.");
+        }
+    });
+}
+
+static void SGDownloaderPreserveOfflineInteraction(UIView *view) {
+    if (!view) return;
+    SGDownloaderInstallOfflineInteractionGuard();
+    objc_setAssociatedObject(view, &kSGDownloaderPreserveInteractionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!view.userInteractionEnabled) view.userInteractionEnabled = YES;
+}
 
 static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
     if (!root || depth > 12) return nil;
@@ -542,7 +579,7 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
     UIView *cell = self.cell;
     NSString *uri = SGDownloaderTrackURIForView(cell);
     if (!uri.length || ![[SGDownloaderBridge shared] isTrackDownloadedURI:uri]) return NO;
-    cell.userInteractionEnabled = YES;
+    SGDownloaderPreserveOfflineInteraction(cell);
     return YES;
 }
 
@@ -593,18 +630,33 @@ void SGDownloaderAttachOfflinePlaybackToCell(UIView *cell) {
     if (!cell) return;
     NSString *uri = SGDownloaderTrackURIForView(cell);
     if (!uri.length || ![[SGDownloaderBridge shared] isTrackDownloadedURI:uri]) return;
-    cell.userInteractionEnabled = YES;
+
     UIView *row = SGDownloaderFindLocalTrackRow(cell, @"Encore.ListRow", 0)
         ?: SGDownloaderFindLocalTrackRow(cell, @"Track.Row", 0);
-    row.userInteractionEnabled = YES;
-    // Spotify may disable its list container for server-backed playback while offline.
-    // Re-enable only the containing list so taps can reach the local-file gesture on this cell.
+
+    // Preserve interaction on the downloaded row and every wrapper between the cell and
+    // its list. Spotify may set any of these to non-interactive after the network drops.
+    SGDownloaderPreserveOfflineInteraction(row);
+    SGDownloaderPreserveOfflineInteraction(cell);
+
+    BOOL foundList = NO;
     for (UIView *parent = cell.superview; parent; parent = parent.superview) {
+        SGDownloaderPreserveOfflineInteraction(parent);
         if ([parent isKindOfClass:UICollectionView.class] || [parent isKindOfClass:UITableView.class]) {
-            parent.userInteractionEnabled = YES;
+            foundList = YES;
             break;
         }
     }
+
+    // A few Spotify builds wrap the list without exposing UITableView/UICollectionView directly.
+    // In that case preserve only a short, local ancestor chain, never the whole app window.
+    if (!foundList) {
+        UIView *parent = cell.superview;
+        for (NSUInteger depth = 0; parent && depth < 3; depth++, parent = parent.superview) {
+            SGDownloaderPreserveOfflineInteraction(parent);
+        }
+    }
+
     static char kOfflineAgentKey;
     SGDownloaderOfflineTapAgent *agent = objc_getAssociatedObject(cell, &kOfflineAgentKey);
     if (agent) return;
