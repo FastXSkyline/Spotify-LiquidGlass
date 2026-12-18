@@ -20,8 +20,8 @@ env:
 
 jobs:
   build-ios-engine-and-tweak:
-    # Intel avoids the macos-latest ARM runner pool that has been failing to provision.
-    runs-on: macos-26-intel
+    # Apple Silicon provides Homebrew bottles; Intel currently builds several packages from source.
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -39,19 +39,14 @@ jobs:
           xcode-version: '26.6'
 
       - name: Install build tools
-        timeout-minutes: 20
+        timeout-minutes: 15
         run: |
           set -euxo pipefail
           brew --version
-          for formula in make dpkg ldid llvm; do
-            if brew list --versions "$formula" >/dev/null 2>&1; then
-              echo "Already installed: $formula"
-            else
-              echo "Installing: $formula"
-              brew install "$formula"
-            fi
-          done
-          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+          brew install make dpkg ldid
+          LLVM_PREFIX="$(brew --prefix llvm@20)"
+          test -f "$LLVM_PREFIX/lib/libclang.dylib"
+          echo "LIBCLANG_PATH=$LLVM_PREFIX/lib" >> "$GITHUB_ENV"
 
       - name: Install pinned Rust toolchain
         timeout-minutes: 10
