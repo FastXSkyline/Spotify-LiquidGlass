@@ -307,8 +307,16 @@ static void installVitrinePlaylistDownload(UIView *row) {
     UIView *row = SGFindIdentifier(cell, @"Encore.ListRow", NULL)
         ?: SGFindIdentifier(cell, @"Track.Row", NULL);
     if (row) {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ SGLog(@"downloader badge: native playlist row hook found %@ cells", NSStringFromClass(cell.class)); });
         SGDownloaderApplyDownloadedTrackBadge(row, cell);
         SGDownloaderAttachOfflinePlaybackToCell(cell);
+    } else {
+        static NSUInteger unidentifiedCells = 0;
+        if (unidentifiedCells++ < 6) {
+            SGLog(@"downloader badge: native playlist cell %@ has no Encore.ListRow or Track.Row",
+                  NSStringFromClass(cell.class));
+        }
     }
 }
 
