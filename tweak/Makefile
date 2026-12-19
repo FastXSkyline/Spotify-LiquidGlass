@@ -25,7 +25,10 @@ TWEAK_NAME := spotifyglass
 # Every source under Sources/, so a new feature needs no Makefile edit. Shared/Flags/SGFlagList.m
 # is generated from the IPA by scripts/extract-flags.py.
 spotifyglass_FILES := $(shell find Sources -name '*.m' -o -name '*.x' -o -name '*.swift' | sort)
-spotifyglass_CFLAGS := -fobjc-arc -ISources -DSG_VERSION=\"$(SG_VERSION)\"
+# The short and full Git IDs are baked into the dylib so Settings can identify the exact installed commit.
+SG_BUILD_COMMIT := $(or $(shell git -C .. rev-parse --short=12 HEAD 2>/dev/null),unknown)
+SG_BUILD_COMMIT_FULL := $(or $(shell git -C .. rev-parse HEAD 2>/dev/null),unknown)
+spotifyglass_CFLAGS := -fobjc-arc -ISources -DSG_VERSION=\"$(SG_VERSION)\" -DSG_BUILD_COMMIT=\"$(SG_BUILD_COMMIT)\" -DSG_BUILD_COMMIT_FULL=\"$(SG_BUILD_COMMIT_FULL)\"
 # The phone driver (Diagnostics/Driver.m) goes only into builds that carry FLEX: scripts/pipeline.sh sets
 # SG_DRIVER=1 for those, and every other build (make release, the release workflow's .deb) leaves it out.
 SG_DRIVER ?= 0
