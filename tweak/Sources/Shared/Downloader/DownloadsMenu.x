@@ -103,9 +103,21 @@ static UITableView *SGDownloaderFindTable(UIView *root, NSUInteger depth) {
 }
 
 static void SGDownloaderInstall(UIViewController *menu) {
-    if (!SGPlayerMenuIsPlayers(menu) || !menu.isViewLoaded || !menu.view.window) return;
+    if (!menu || !menu.isViewLoaded || !menu.view.window) return;
+    BOOL playerMenu = SGPlayerMenuIsPlayers(menu);
+    static NSUInteger diagnosedMenus = 0;
+    if (diagnosedMenus++ < 8) {
+        SGLog(@"downloader menu: context sheet %@ · player menu=%d",
+              NSStringFromClass(menu.class), playerMenu);
+    }
+    if (!playerMenu) return;
+
     UITableView *table = SGDownloaderFindTable(menu.view, 0);
-    if (!table) return;
+    if (!table) {
+        static NSUInteger missingTables = 0;
+        if (missingTables++ < 4) SGLog(@"downloader menu: player context sheet has no UITableView");
+        return;
+    }
     SGDownloaderPlayerRow *row = objc_getAssociatedObject(menu, &kSGDownloaderRow);
     if (!row) {
         row = [[SGDownloaderPlayerRow alloc] initWithFrame:CGRectZero];
@@ -145,6 +157,8 @@ static void SGDownloaderInstall(UIViewController *menu) {
     table.tableHeaderView = wrapper;
     objc_setAssociatedObject(menu, &kSGDownloaderContainer, wrapper, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [table invalidateIntrinsicContentSize];
+    SGLog(@"downloader menu: installed current-track action into %@ (%.0fpt table)",
+          NSStringFromClass(table.class), width);
 }
 
 %hook _TtC24ContextMenu_InternalImpl25ContextMenuViewController
@@ -156,5 +170,8 @@ static void SGDownloaderInstall(UIViewController *menu) {
 
 %ctor {
     %init;
+    Class contextMenu = NSClassFromString(@"_TtC24ContextMenu_InternalImpl25ContextMenuViewController");
+    SGLog(@"downloader menu hook: %@",
+          contextMenu ? @"ContextMenuViewController class found" : @"ContextMenuViewController class missing");
     SGRequireClasses(@[@"_TtC24ContextMenu_InternalImpl25ContextMenuViewController"]);
 }
