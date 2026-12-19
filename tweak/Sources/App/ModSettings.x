@@ -61,8 +61,9 @@ static NSString *installedBuildLabel(void) {
 }
 
 static void showInstalledBuildInfo(void) {
-    NSString *details = [NSString stringWithFormat:@"Vitrine: %@\nGit commit: %@\nSpotify: %@",
-                         @(SG_VERSION), @(SG_BUILD_COMMIT_FULL), SGSpotifyVersion()];
+    NSString *uiMode = SGRedesignedUIStored() ? @"Redesigned UI" : @"Native UI";
+    NSString *details = [NSString stringWithFormat:@"Vitrine: %@\nGit commit: %@\nSpotify: %@\nUI mode: %@",
+                         @(SG_VERSION), @(SG_BUILD_COMMIT_FULL), SGSpotifyVersion(), uiMode];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Installed Vitrine build"
                                                                    message:details
                                                             preferredStyle:UIAlertControllerStyleAlert];
