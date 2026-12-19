@@ -303,7 +303,18 @@ static void installVitrinePlaylistDownload(UIView *row) {
 - (void)layoutSubviews {
     %orig;
     UIView *cell = (UIView *)self;
-    if (!playlistHeaderOf(cell)) return;
+    if (!playlistHeaderOf(cell)) {
+        static NSUInteger unrecognizedPages = 0;
+        if (unrecognizedPages++ < 5) {
+            UIViewController *owner = nil;
+            for (UIResponder *responder = cell; responder && !owner; responder = responder.nextResponder) {
+                if ([responder isKindOfClass:UIViewController.class]) owner = (UIViewController *)responder;
+            }
+            SGLog(@"downloader badge: native playlist cell belongs to %@, not a recognized playlist page",
+                  owner ? NSStringFromClass(owner.class) : @"no view controller");
+        }
+        return;
+    }
     UIView *row = SGFindIdentifier(cell, @"Encore.ListRow", NULL)
         ?: SGFindIdentifier(cell, @"Track.Row", NULL);
     if (row) {
