@@ -93,7 +93,14 @@ static UIView *rowIn(UIView *cell) {
 static BOOL applyRow(UIView *cell) {
     clearSurface(cell);
     UIView *row = rowIn(cell);
-    if (!row) return NO;
+    if (!row) {
+        static NSUInteger unidentifiedCells = 0;
+        if (unidentifiedCells++ < 6) {
+            SGLog(@"downloader badge: redesigned playlist cell %@ has no Encore.ListRow or Track.Row",
+                  NSStringFromClass(cell.class));
+        }
+        return NO;
+    }
     clearSurface(row);
 
     CGFloat leading = SGRSideMargin + 48 + kHairlineGap;
