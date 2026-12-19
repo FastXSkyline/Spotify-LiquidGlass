@@ -149,6 +149,29 @@ static NSString *SGDownloaderFindURIInObject(id object, NSString *kind, NSMutabl
             if (result) { free(properties); return result; }
         }
         free(properties);
+
+        // Spotify's Swift playlist cells sometimes keep their row model in stored ivars
+        // without exposing an Objective-C property. Inspect only identity-bearing object ivars.
+        unsigned int ivarCount = 0;
+        Ivar *ivars = class_copyIvarList(cls, &ivarCount);
+        for (unsigned int i = 0; i < ivarCount; i++) {
+            const char *rawName = ivar_getName(ivars[i]);
+            const char *rawType = ivar_getTypeEncoding(ivars[i]);
+            if (!rawName || !rawType || rawType[0] != '@') continue;
+            NSString *name = [NSString stringWithUTF8String:rawName];
+            NSString *lower = name.lowercaseString;
+            if (![lower containsString:@"uri"] && ![lower containsString:@"url"]
+                && ![lower containsString:@"track"] && ![lower containsString:@"playlist"]
+                && ![lower containsString:@"entity"] && ![lower containsString:@"item"]
+                && ![lower containsString:@"model"] && ![lower containsString:@"data"]
+                && ![lower containsString:@"content"] && ![lower isEqualToString:@"id"]) continue;
+            id value = object_getIvar(object, ivars[i]);
+            if (!value || value == object) continue;
+            NSString *nestedHint = hint.length ? [NSString stringWithFormat:@"%@.%@", hint, name] : name;
+            NSString *result = SGDownloaderFindURIInObject(value, kind, visited, depth + 1, nestedHint);
+            if (result) { free(ivars); return result; }
+        }
+        free(ivars);
     }
     return nil;
 }
