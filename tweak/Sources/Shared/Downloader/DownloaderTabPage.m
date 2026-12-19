@@ -60,7 +60,7 @@ static id SGDownloaderObjectGetter(id object, NSString *name) {
 }
 
 static NSString *SGDownloaderFindURIInObject(id object, NSString *kind, NSMutableSet<NSValue *> *visited, NSUInteger depth, NSString *hint) {
-    if (!object || depth > 5 || object == NSNull.null) return nil;
+    if (!object || depth > 9 || object == NSNull.null) return nil;
     if ([object isKindOfClass:NSString.class]) return SGDownloaderNormalizeURI(object, hint ?: @"", kind);
     if ([object isKindOfClass:NSURL.class]) return SGDownloaderNormalizeURI([object absoluteString], hint ?: @"url", kind);
 
@@ -144,7 +144,8 @@ static NSString *SGDownloaderFindURIInObject(id object, NSString *kind, NSMutabl
                 && ![lower isEqualToString:@"id"]) continue;
             id value = SGDownloaderObjectGetter(object, name);
             if (!value || value == object) continue;
-            NSString *result = SGDownloaderFindURIInObject(value, kind, visited, depth + 1, name);
+            NSString *nestedHint = hint.length ? [NSString stringWithFormat:@"%@.%@", hint, name] : name;
+            NSString *result = SGDownloaderFindURIInObject(value, kind, visited, depth + 1, nestedHint);
             if (result) { free(properties); return result; }
         }
         free(properties);
