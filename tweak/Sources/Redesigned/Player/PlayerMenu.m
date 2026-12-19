@@ -15,6 +15,8 @@
 #import "Redesigned/ContextMenu/ContextMenu.h"
 #import "Redesigned/ContextMenu/SGRDropdownController.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Downloader/Downloader.h"
+#import <math.h>
 #import "Shared/Player/SpeedPitch.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LyricsSources/LyricsSources.h"
@@ -253,8 +255,56 @@ static UIAction *lyricsSourceItem(void) {
     return open;
 }
 
+static UIAction *downloadCurrentTrackItem(void) {
+    SPTPlayerState *state = SGPlayerState();
+    SPTPlayerTrack *track = state.track;
+    NSString *uri = track ? SGURIString(track.URI) : nil;
+    if (![uri hasPrefix:@"spotify:track:"]) return nil;
+
+    NSString *title = track.trackTitle.length ? track.trackTitle : @"Unknown track";
+    NSString *artist = track.artistName ?: @"";
+    NSString *album = track.metadata[@"album_name"] ?: track.metadata[@"album"] ?: @"";
+    int64_t durationMs = (int64_t)llround(MAX(state.duration, 0) * 1000.0);
+    BOOL downloaded = [[SGDownloaderBridge shared] isTrackDownloadedURI:uri];
+
+    UIAction *item = [UIAction actionWithTitle:downloaded ? @"Downloaded to Vitrine" : @"Download current song"
+                                         image:symbol(downloaded ? @"checkmark.circle.fill" : @"arrow.down.circle")
+                                    identifier:@"com.vitrine.downloader.current-track"
+                                       handler:^(__unused UIAction *action) {
+        if (downloaded) return;
+        UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [feedback impactOccurred];
+        [[SGDownloaderBridge shared] queueTrackWithURI:uri
+                                                 title:title
+                                                artist:artist
+                                                 album:album
+                                            durationMs:durationMs
+                                              progress:^(NSString * _Nullable message, BOOL success, BOOL finished) {
+            if (message.length) SGLog(@"downloader: %@ · %@", title, message);
+            if (finished) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    UINotificationFeedbackGenerator *notice = [UINotificationFeedbackGenerator new];
+                    [notice notificationOccurred:success ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
+                });
+            }
+        }];
+    }];
+    item.subtitle = downloaded ? @"Saved locally · available in Vitrine Downloads" : @"SpotiFLAC · saves to Vitrine Downloads";
+    if (downloaded) item.attributes = UIMenuElementAttributesDisabled;
+    return item;
+}
+
 static NSArray<UIMenuElement *> *playerItems(void) {
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithObject:soundMenu()];
+    UIAction *download = downloadCurrentTrackItem();
+    if (download) {
+        [items addObject:download];
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ SGLog(@"downloader menu: redesigned player menu supplied its current-track action"); });
+    } else {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ SGLog(@"downloader menu: redesigned player menu had no current Spotify track URI"); });
+    }
     if (SGPlayerMenuOffersAnimatedArtwork()) {
         // Buttons named for what they do, not checkmarks: the HIG's changeable label for a toggled item.
         NSArray<NSArray *> *backgrounds = @[
@@ -284,6 +334,11 @@ static NSString *sheetKind(void) {
 
 void SGRPlayerMenuWatch(UIView *button) {
     sg_moreButton = button;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        SGLog(@"downloader menu: redesigned player menu watcher attached to %@ (%@)",
+              NSStringFromClass(button.class), button.accessibilityIdentifier ?: @"no accessibility identifier");
+    });
     SGRSystemMenuWatch(button, ^NSArray<UIMenuElement *> *{ return playerItems(); }, ^NSString *{ return sheetKind(); });
 }
 

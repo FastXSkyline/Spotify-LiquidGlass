@@ -30,6 +30,7 @@
 #import "Shared/ListeningStats/ListeningStats.h"
 #import "Shared/HeadGestures/HeadGestures.h"
 #import "Shared/Player/PlayerSettings.h"
+#import "Shared/Downloader/Downloader.h"
 #import "Shared/Sing/Sing.h"
 #import "Shared/Haptics/Haptics.h"
 #import "App/About/About.h"
@@ -48,6 +49,32 @@ static SGModRow *pageRow(NSString *title, NSString *symbol, UIColor *color, UIVi
     return SGWithTile(SGIndexedPageRow(title, page), symbol, color);
 }
 
+#ifndef SG_BUILD_COMMIT
+#define SG_BUILD_COMMIT "unknown"
+#endif
+#ifndef SG_BUILD_COMMIT_FULL
+#define SG_BUILD_COMMIT_FULL "unknown"
+#endif
+
+static NSString *installedBuildLabel(void) {
+    return [NSString stringWithFormat:@"%@ · %@", @(SG_VERSION), @(SG_BUILD_COMMIT)];
+}
+
+static void showInstalledBuildInfo(void) {
+    NSString *uiMode = SGRedesignedUIStored() ? @"Redesigned UI" : @"Native UI";
+    NSString *details = [NSString stringWithFormat:@"Vitrine: %@\nGit commit: %@\nSpotify: %@\nUI mode: %@",
+                         @(SG_VERSION), @(SG_BUILD_COMMIT_FULL), SGSpotifyVersion(), uiMode];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Installed Vitrine build"
+                                                                   message:details
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Copy build info" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        [UIPasteboard generalPasteboard].string = details;
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]];
+    UIViewController *presenter = SGTopController();
+    if (presenter && presenter.viewIfLoaded.window) [presenter presentViewController:alert animated:YES completion:nil];
+}
+
 static UIViewController *modSettingsPage(void) {
     // Opening the page is the only thing that asks; the cache keeps it to once every six hours.
     SGCheckForUpdate(NO);
@@ -60,6 +87,11 @@ static UIViewController *modSettingsPage(void) {
     // A free Apple ID's week runs out with no warning from iOS, so its date waits here too, not only under Mod.
     if (SGSigningWeekLong()) [warnings addObject:SGWithSymbol(SGSigningExpiryRow(), @"clock.badge.exclamationmark")];
     if (warnings.count) [sections addObject:SGSection(nil, warnings)];
+
+    SGModRow *installedBuild = SGStatActionRow(@"Installed build", @"Tap to show and copy the exact Git commit",
+        ^NSString *{ return installedBuildLabel(); }, ^{ showInstalledBuildInfo(); });
+    installedBuild.symbol = @"number";
+    [sections addObject:SGSection(@"BUILD", @[installedBuild])];
 
     // The rows of one look are asked again as Redesigned UI is flipped, so the page shows what the restart brings.
     BOOL (^redesigned)(void) = ^BOOL { return SGRedesignedUIStored(); };
@@ -107,7 +139,10 @@ static UIViewController *modSettingsPage(void) {
     // AutoMix sets Spotify's own Automix and Crossfade, which its player does under either look.
     SGModRow *autoMix = pageRow(@"AutoMix", @"arrow.triangle.merge", SGColorRGB(0xF05D6C), ^UIViewController *{ return SGAutoMixSettingsPage(); });
     autoMix.value = ^NSString *{ return SGAutoMixSummary(); };
-    NSMutableArray<SGModRow *> *features = [NSMutableArray arrayWithObjects:sing, spatial, audioEffects, autoMix, nil];
+    NSMutableArray<SGModRow *> *features = [NSMutableArray arrayWithObjects:
+        sing, spatial, audioEffects, autoMix,
+        pageRow(@"Downloads", @"arrow.down.circle.fill", UIColor.systemGreenColor, ^UIViewController *{ return [SGDownloaderPageFactory makePage]; }),
+        nil];
     // The Live Activity works under both looks, where ActivityKit's card does.
     if (@available(iOS 17.0, *)) {
         SGModRow *liveActivity = pageRow(@"Live Activity", @"iphone", UIColor.systemOrangeColor, ^UIViewController *{ return SGLiveActivitySettingsPage(); });
@@ -120,7 +155,7 @@ static UIViewController *modSettingsPage(void) {
     [sections addObject:SGSection(nil, features)];
 
     SGModRow *mod = pageRow(@"Mod", @"info.circle", SGColorRGB(0x7D7D81), ^UIViewController *{ return SGAboutPage(); });
-    mod.value = ^NSString *{ return @(SG_VERSION); };
+    mod.value = ^NSString *{ return installedBuildLabel(); };
     [sections addObjectsFromArray:@[
         SGSection(nil, @[
             pageRow(@"Lock screen", @"lock.iphone", SGColorRGB(0x32ADE6), ^UIViewController *{ return SGLockScreenWidgetPage(); }),

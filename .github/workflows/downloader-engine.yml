@@ -1,0 +1,102 @@
+name: Validate SpotiFLAC downloader integration
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.gitmodules'
+      - 'vendor/spotiflac-engine'
+      - 'scripts/build-downloader-engine.sh'
+      - 'tweak/**'
+      - '.github/workflows/downloader-engine.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: spotiflac-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  THEOS: ${{ github.workspace }}/theos
+
+jobs:
+  build-ios-engine-and-tweak:
+    # Apple Silicon provides Homebrew bottles; Xcode already includes libclang for UniFFI.
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - uses: actions/checkout@v5
+        with:
+          repository: theos/theos
+          path: theos
+          submodules: recursive
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.6'
+
+      - name: Install minimal build tools and configure Xcode libclang
+        timeout-minutes: 15
+        run: |
+          set -euxo pipefail
+          brew --version
+          brew install make dpkg ldid
+          CLANG_BIN="$(xcrun --find clang)"
+          TOOLCHAIN_USR="$(cd "$(dirname "$CLANG_BIN")/.." && pwd)"
+          LIBCLANG_PATH="$TOOLCHAIN_USR/lib"
+          if [[ ! -s "$LIBCLANG_PATH/libclang.dylib" ]]; then
+            echo "::error::Xcode libclang was not found at $LIBCLANG_PATH"
+            find "$TOOLCHAIN_USR" -maxdepth 4 -name libclang.dylib -print
+            exit 1
+          fi
+          echo "LIBCLANG_PATH=$LIBCLANG_PATH" >> "$GITHUB_ENV"
+          echo "Using Xcode libclang: $LIBCLANG_PATH/libclang.dylib"
+
+      - name: Install pinned Rust toolchain
+        timeout-minutes: 10
+        run: |
+          set -euxo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install 1.99.0 --profile minimal
+          rustup default 1.99.0
+          rustup target add aarch64-apple-ios
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: vendor/spotiflac-engine/rust_backend/target
+          key: ${{ runner.os }}-${{ runner.arch }}-spotiflac-ios-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-spotiflac-ios-
+
+      - name: Build SpotiFLAC iOS Rust library and UniFFI bindings
+        timeout-minutes: 45
+        run: ./scripts/build-downloader-engine.sh
+
+      # Save immediately after the expensive Rust build. A later Theos link failure must not discard this cache.
+      - name: Save SpotiFLAC iOS Rust build cache
+        uses: actions/cache/save@v4
+        with:
+          path: vendor/spotiflac-engine/rust_backend/target
+          key: ${{ runner.os }}-${{ runner.arch }}-spotiflac-ios-${{ hashFiles('vendor/spotiflac-engine/rust_backend/Cargo.lock') }}
+
+      # SGFlagList.m is intentionally generated from the supplied decrypted IPA and gitignored.
+      # This validation job has no IPA, so an empty CI-only table lets the linker validate the tweak sources.
+      - name: Provide CI-only feature flag table
+        run: |
+          cat > tweak/Sources/Shared/Flags/SGFlagList.m <<'EOF'
+          #import "Flags.h"
+          const SGFlagDef SGFlagTable[] = {
+              { "ci.validation.placeholder", SGFlagUnknown, 0, 0, 0 },
+          };
+          const NSUInteger SGFlagCount = 0;
+          EOF
+
+      - name: Compile Vitrine tweak with downloader linked
+        run: SG_SPOTIFLAC_PREBUILT=1 gmake -C tweak clean package SG_DRIVER=0

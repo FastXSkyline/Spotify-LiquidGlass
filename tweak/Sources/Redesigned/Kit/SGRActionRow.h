@@ -32,6 +32,8 @@
 // than scrolling with its header, so it is left where it is, concealed, and this stands in for it.
 @interface SGRMirrorButton : UIControl
 @property (nonatomic, weak, readonly) UIView *source;
+// Optional replacement for the mirrored Spotify action; nil keeps Spotify's own target/action.
+@property (nonatomic, copy) dispatch_block_t tapHandler;
 // Drawn, in white, when Spotify's button has no image view to copy (a glyph it draws itself).
 @property (nonatomic, strong) UIImage *fallbackGlyph;
 // YES draws fallbackGlyph centred at its own size and never Spotify's image: for a control whose own image has

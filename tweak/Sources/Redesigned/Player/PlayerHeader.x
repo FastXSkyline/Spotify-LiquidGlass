@@ -135,7 +135,11 @@ static void glassHeader(UIViewController *unit, void (*watchMenu)(UIView *)) {
 %end
 
 %ctor {
-    if (!SGRedesignedUI()) return;
+    BOOL redesigned = SGRedesignedUI();
+    Class playerHeader = NSClassFromString(@"_TtC20NowPlaying_ModesImpl18HeaderElementsUnit");
+    SGLog(@"redesign player menu hooks: UI mode=%@ · player header class=%@",
+          redesigned ? @"redesigned" : @"native", playerHeader ? @"found" : @"missing");
+    if (!redesigned) return;
     %init;
     Class djHeader = SGRDJClass(@"DJMHeaderElementsUnitViewController");
     if (djHeader) { %init(SGRDJHeaderHooks, SGRDJHeaderUnit = djHeader); }

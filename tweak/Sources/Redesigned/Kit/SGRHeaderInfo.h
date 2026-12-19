@@ -44,6 +44,8 @@ BOOL SGRFullBleedCovers(void);
 @property (nonatomic, copy) BOOL (^trailingState)(BOOL *on);
 @property (nonatomic, copy) NSString *trailingOffSymbol;
 @property (nonatomic, copy) NSString *trailingOnSymbol;
+// Replaces the source's tap action while retaining its state glyph; nil fires Spotify's own button.
+@property (nonatomic, copy) dispatch_block_t trailingAction;
 - (void)trailingStateChanged;
 // Spotify's controls, each drawn from and fired; nil hides that button. Play stays in the middle of the
 // page whether the other two are there or not. `trailingFallback` is drawn when Spotify's trailing control

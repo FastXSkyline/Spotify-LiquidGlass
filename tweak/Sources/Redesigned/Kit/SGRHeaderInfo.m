@@ -240,6 +240,7 @@ UIImageView *SGRCreatorPicture(UIView *root) {
 - (void)showShuffle:(UIView *)shuffle play:(UIView *)play trailing:(UIView *)trailing
    trailingFallback:(UIImage *)trailingFallback playColor:(UIColor *)playColor {
     _trailing.fallbackGlyph = trailingFallback;
+    _trailing.tapHandler = self.trailingAction;
     if (_trailing.readState != self.trailingState) {
         _trailing.readState = self.trailingState;
         _trailing.stateOffSymbol = self.trailingOffSymbol;

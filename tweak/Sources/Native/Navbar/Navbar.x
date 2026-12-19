@@ -17,6 +17,7 @@
 #import "Navbar.h"
 #import "Shared/Navigation/Links.h"
 #import "Shared/Navigation/TabIcons.h"
+#import "Shared/Downloader/Downloader.h"
 #import <objc/message.h>
 
 static const CGFloat kIconSize = 24;
@@ -113,6 +114,10 @@ static UIView *iconView(NSDictionary *entry) {
 
 // Through the app's own link dispatcher (Shared/Navigation/Links.h).
 - (void)open {
+    if (SGDownloaderIsDownloadsTabURI(self.uri)) {
+        SGDownloaderOpenDownloadsTabFromView(self);
+        return;
+    }
     NSURL *url = self.uri.length ? [NSURL URLWithString:self.uri] : nil;
     if (!SGOpenSpotifyURI(url)) SGLog(@"navbar: cannot open %@, dispatcher %@", self.uri, SGLinkDispatcher());
 }

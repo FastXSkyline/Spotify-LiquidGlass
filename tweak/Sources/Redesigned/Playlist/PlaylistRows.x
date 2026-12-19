@@ -22,6 +22,7 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Playlist.h"
+#import "Shared/Downloader/Downloader.h"
 
 // Under the text rather than the whole row, as the Music app draws it; the trailing end clears the page margin.
 static const CGFloat kHairline = 0.5, kHairlineGap = 12;
@@ -92,7 +93,14 @@ static UIView *rowIn(UIView *cell) {
 static BOOL applyRow(UIView *cell) {
     clearSurface(cell);
     UIView *row = rowIn(cell);
-    if (!row) return NO;
+    if (!row) {
+        static NSUInteger unidentifiedCells = 0;
+        if (unidentifiedCells++ < 6) {
+            SGLog(@"downloader badge: redesigned playlist cell %@ has no Encore.ListRow or Track.Row",
+                  NSStringFromClass(cell.class));
+        }
+        return NO;
+    }
     clearSurface(row);
 
     CGFloat leading = SGRSideMargin + 48 + kHairlineGap;
@@ -115,6 +123,8 @@ static BOOL applyRow(UIView *cell) {
     });
 
     applyHairline(row, leading);
+    SGDownloaderApplyDownloadedTrackBadge(row, cell);
+    SGDownloaderAttachOfflinePlaybackToCell(cell);
     return YES;
 }
 
@@ -122,7 +132,18 @@ static BOOL applyRow(UIView *cell) {
 - (void)layoutSubviews {
     %orig;
     UIView *cell = (UIView *)self;
-    if (!SGRPlaylistHeaderOf(cell)) return;
+    if (!SGRPlaylistHeaderOf(cell)) {
+        static NSUInteger unrecognizedPages = 0;
+        if (unrecognizedPages++ < 5) {
+            UIViewController *owner = nil;
+            for (UIResponder *responder = cell; responder && !owner; responder = responder.nextResponder) {
+                if ([responder isKindOfClass:UIViewController.class]) owner = (UIViewController *)responder;
+            }
+            SGLog(@"downloader badge: redesigned playlist cell belongs to %@, not a recognized playlist page",
+                  owner ? NSStringFromClass(owner.class) : @"no view controller");
+        }
+        return;
+    }
     SGRClearCellPaint(cell);
     // A track row is not the curation row, so only the other cells are searched for its toolbar.
     if (!applyRow(cell)) SGRPlaylistTakeCuration(cell);
