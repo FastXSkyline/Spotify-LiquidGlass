@@ -625,11 +625,14 @@ static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    // Spotify implements some playlist rows as UIControls. Rejecting every UIControl
+    // also rejects the track row itself, preventing the offline player from receiving
+    // taps. Exclude only the explicit context-menu affordance so downloaded rows remain
+    // locally playable while preserving the three-dot action.
     for (UIView *view = touch.view; view && view != self.cell; view = view.superview) {
         NSString *className = NSStringFromClass(view.class);
         NSString *identifier = view.accessibilityIdentifier ?: @"";
-        if ([view isKindOfClass:UIControl.class]
-            || [className containsString:@"ContextMenuButton"]
+        if ([className containsString:@"ContextMenuButton"]
             || [identifier containsString:@"ContextMenuButton"]) return NO;
     }
     return YES;
