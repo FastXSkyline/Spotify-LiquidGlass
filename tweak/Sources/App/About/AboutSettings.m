@@ -7,6 +7,13 @@
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Shared/LyricsTranslation/LyricsTranslation.h"
 
+#ifndef SG_BUILD_COMMIT
+#define SG_BUILD_COMMIT "unknown"
+#endif
+#ifndef SG_BUILD_COMMIT_FULL
+#define SG_BUILD_COMMIT_FULL "unknown"
+#endif
+
 // Every key of the mod's is under one prefix, so a reset is a sweep of the defaults with the stock
 // marker of SGPrefs.h left behind; the hooks read them at launch, so it ends in a restart.
 static void resetAll(void) {
@@ -80,6 +87,7 @@ UIViewController *SGAboutPage(void) {
     if (SGWhatsNewChanges().count) [links insertObject:withSymbol(SGActionRow(@"What's New", nil, ^{ SGShowWhatsNew(); }), @"sparkles") atIndex:links.count - 1];
     NSMutableArray<SGModRow *> *build = [NSMutableArray arrayWithObjects:updates, betas,
         SGStatRow(@"Version", ^NSString *{ return @(SG_VERSION); }),
+        SGStatRow(@"Build ID", ^NSString *{ return @(SG_BUILD_COMMIT_FULL); }),
         SGStatRow(@"Spotify", ^NSString *{ return spotify; }), nil];
     SGModRow *signedUntil = SGSigningExpiryRow();
     if (signedUntil) [build addObject:signedUntil];
