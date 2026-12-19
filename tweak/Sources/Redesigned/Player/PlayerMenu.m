@@ -297,7 +297,14 @@ static UIAction *downloadCurrentTrackItem(void) {
 static NSArray<UIMenuElement *> *playerItems(void) {
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithObject:soundMenu()];
     UIAction *download = downloadCurrentTrackItem();
-    if (download) [items addObject:download];
+    if (download) {
+        [items addObject:download];
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ SGLog(@"downloader menu: redesigned player menu supplied its current-track action"); });
+    } else {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ SGLog(@"downloader menu: redesigned player menu had no current Spotify track URI"); });
+    }
     if (SGPlayerMenuOffersAnimatedArtwork()) {
         // Buttons named for what they do, not checkmarks: the HIG's changeable label for a toggled item.
         NSArray<NSArray *> *backgrounds = @[
@@ -327,6 +334,11 @@ static NSString *sheetKind(void) {
 
 void SGRPlayerMenuWatch(UIView *button) {
     sg_moreButton = button;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        SGLog(@"downloader menu: redesigned player menu watcher attached to %@ (%@)",
+              NSStringFromClass(button.class), button.accessibilityIdentifier ?: @"no accessibility identifier");
+    });
     SGRSystemMenuWatch(button, ^NSArray<UIMenuElement *> *{ return playerItems(); }, ^NSString *{ return sheetKind(); });
 }
 
