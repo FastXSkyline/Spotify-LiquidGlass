@@ -97,8 +97,19 @@ static NSString *SGDownloaderFindURIInObject(id object, NSString *kind, NSMutabl
 
     if ([object isKindOfClass:UIView.class]) {
         UIView *view = object;
-        NSString *result = SGDownloaderNormalizeURI(view.accessibilityIdentifier, @"uri", kind)
-            ?: SGDownloaderNormalizeURI(view.accessibilityLabel, @"uri", kind);
+        NSString *viewHint = hint.length ? hint : @"uri";
+        NSString *identifier = view.accessibilityIdentifier ?: @"";
+        NSString *result = SGDownloaderNormalizeURI(identifier, viewHint, kind)
+            ?: SGDownloaderNormalizeURI(view.accessibilityLabel, viewHint, kind);
+
+        // Spotify's row context-menu button sometimes carries its item identity as the identifier suffix.
+        // Treat that suffix as a track ID only when it matches the exact downloaded-track index below.
+        NSString *contextPrefix = @"Components.UI.ContextMenuButton-";
+        if (!result && [kind isEqualToString:@"track"] && [identifier hasPrefix:contextPrefix]) {
+            NSString *suffix = [identifier substringFromIndex:contextPrefix.length];
+            NSString *nestedHint = [NSString stringWithFormat:@"%@.contextMenuButton", viewHint];
+            result = SGDownloaderNormalizeURI(suffix, nestedHint, kind);
+        }
         if (result) return result;
 
         // Spotify can keep a track identity on a nested row/content view, not the collection cell.
