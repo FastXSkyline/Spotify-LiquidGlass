@@ -766,6 +766,16 @@ void SGDownloaderApplyDownloadedTrackBadge(UIView *row, UIView *cell) {
     }
     NSString *uri = SGDownloaderTrackURIForView(cell);
     BOOL downloaded = uri.length && [[SGDownloaderBridge shared] isTrackDownloadedURI:uri];
+    static NSUInteger unresolvedRows = 0, unindexedRows = 0;
+    if (!uri.length && unresolvedRows++ < 6) {
+        SGLog(@"downloader badge: could not resolve track identity from cell %@ / row %@",
+              NSStringFromClass(cell.class), NSStringFromClass(row.class));
+    } else if (uri.length && !downloaded && unindexedRows++ < 4) {
+        SGLog(@"downloader badge: track URI resolved but no local Vitrine file matched the index");
+    } else if (downloaded) {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ SGLog(@"downloader badge: matched a downloaded playlist track; green badge enabled"); });
+    }
     badge.hidden = !downloaded;
     if (!downloaded) return;
 
