@@ -246,6 +246,17 @@ static void SGDownloaderPreserveOfflineInteraction(UIView *view) {
     if (!view.userInteractionEnabled) view.userInteractionEnabled = YES;
 }
 
+// Spotify may disable a playlist container above the collection/scroll view when it
+// enters offline mode. UIKit will not deliver touches to the downloaded row if any
+// ancestor in that chain remains non-interactive, so preserve the complete chain.
+static void SGDownloaderPreserveOfflineInteractionChain(UIView *view) {
+    NSUInteger depth = 0;
+    for (UIView *current = view; current && depth < 32; current = current.superview, depth++) {
+        SGDownloaderPreserveOfflineInteraction(current);
+        if ([current isKindOfClass:UIWindow.class]) break;
+    }
+}
+
 static UIView *SGDownloaderFindNowPlayingBar(UIView *root, NSUInteger depth) {
     if (!root || depth > 12) return nil;
     if ([NSStringFromClass(root.class) containsString:@"NowPlaying_BarPageImpl"]) return root;
@@ -634,18 +645,12 @@ void SGDownloaderAttachOfflinePlaybackToCell(UIView *cell) {
     UIView *row = SGDownloaderFindLocalTrackRow(cell, @"Encore.ListRow", 0)
         ?: SGDownloaderFindLocalTrackRow(cell, @"Track.Row", 0);
 
-    // Preserve interaction on the downloaded row and every wrapper between the cell and
-    // its list. Spotify may set any of these to non-interactive after the network drops.
+    // Keep only this downloaded row eligible for local playback. Preserve its
+    // view chain all the way to the app window: Spotify can disable a page/list
+    // wrapper above the scroll view, which prevents the row recognizer from seeing
+    // a touch even when the cell itself has been re-enabled.
     SGDownloaderPreserveOfflineInteraction(row);
-    SGDownloaderPreserveOfflineInteraction(cell);
-
-    // Stop at the nearest scroll container (which includes table and collection views).
-    // The depth cap protects against accidentally marking the app window on an unfamiliar view tree.
-    NSUInteger depth = 0;
-    for (UIView *parent = cell.superview; parent && depth < 8; parent = parent.superview, depth++) {
-        SGDownloaderPreserveOfflineInteraction(parent);
-        if ([parent isKindOfClass:UIScrollView.class]) break;
-    }
+    SGDownloaderPreserveOfflineInteractionChain(cell);
 
     static char kOfflineAgentKey;
     SGDownloaderOfflineTapAgent *agent = objc_getAssociatedObject(cell, &kOfflineAgentKey);
