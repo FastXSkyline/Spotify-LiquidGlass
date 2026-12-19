@@ -74,11 +74,13 @@ static NSString *SGDownloaderFindURIInObject(id object, NSString *kind, NSMutabl
         for (NSString *key in preferred) {
             id value = dictionary[key];
             if (!value) continue;
-            NSString *result = SGDownloaderFindURIInObject(value, kind, visited, depth + 1, key);
+            NSString *nestedHint = hint.length ? [NSString stringWithFormat:@"%@.%@", hint, key] : key;
+            NSString *result = SGDownloaderFindURIInObject(value, kind, visited, depth + 1, nestedHint);
             if (result) return result;
         }
         for (id key in dictionary) {
-            NSString *result = SGDownloaderFindURIInObject(dictionary[key], kind, visited, depth + 1, [key description]);
+            NSString *nestedHint = hint.length ? [NSString stringWithFormat:@"%@.%@", hint, [key description]] : [key description];
+            NSString *result = SGDownloaderFindURIInObject(dictionary[key], kind, visited, depth + 1, nestedHint);
             if (result) return result;
         }
         return nil;
@@ -98,6 +100,14 @@ static NSString *SGDownloaderFindURIInObject(id object, NSString *kind, NSMutabl
         NSString *result = SGDownloaderNormalizeURI(view.accessibilityIdentifier, @"uri", kind)
             ?: SGDownloaderNormalizeURI(view.accessibilityLabel, @"uri", kind);
         if (result) return result;
+
+        // Spotify can keep a track identity on a nested row/content view, not the collection cell.
+        NSUInteger checked = 0;
+        for (UIView *child in view.subviews) {
+            if (checked++ >= 250) break;
+            result = SGDownloaderFindURIInObject(child, kind, visited, depth + 1, hint);
+            if (result) return result;
+        }
     }
 
     NSArray<NSString *> *accessors = @[
@@ -110,7 +120,8 @@ static NSString *SGDownloaderFindURIInObject(id object, NSString *kind, NSMutabl
     for (NSString *name in accessors) {
         id value = SGDownloaderObjectGetter(object, name);
         if (!value || value == object) continue;
-        NSString *result = SGDownloaderFindURIInObject(value, kind, visited, depth + 1, name);
+        NSString *nestedHint = hint.length ? [NSString stringWithFormat:@"%@.%@", hint, name] : name;
+        NSString *result = SGDownloaderFindURIInObject(value, kind, visited, depth + 1, nestedHint);
         if (result) return result;
     }
 
