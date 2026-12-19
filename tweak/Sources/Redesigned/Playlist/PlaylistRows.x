@@ -132,7 +132,18 @@ static BOOL applyRow(UIView *cell) {
 - (void)layoutSubviews {
     %orig;
     UIView *cell = (UIView *)self;
-    if (!SGRPlaylistHeaderOf(cell)) return;
+    if (!SGRPlaylistHeaderOf(cell)) {
+        static NSUInteger unrecognizedPages = 0;
+        if (unrecognizedPages++ < 5) {
+            UIViewController *owner = nil;
+            for (UIResponder *responder = cell; responder && !owner; responder = responder.nextResponder) {
+                if ([responder isKindOfClass:UIViewController.class]) owner = (UIViewController *)responder;
+            }
+            SGLog(@"downloader badge: redesigned playlist cell belongs to %@, not a recognized playlist page",
+                  owner ? NSStringFromClass(owner.class) : @"no view controller");
+        }
+        return;
+    }
     SGRClearCellPaint(cell);
     // A track row is not the curation row, so only the other cells are searched for its toolbar.
     if (!applyRow(cell)) SGRPlaylistTakeCuration(cell);
