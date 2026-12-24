@@ -6,9 +6,24 @@
 // +effectWithStyle: is the only initializer UIGlassEffect has; a bare -init leaves the material
 // unresolved and the pane renders as a plain blur, while the capsule shape, which is the view's
 // own property, still comes out right. Spotify's own Reprise glass builds its effect the same way.
+static NSInteger glassStyle;
+static UIColor *glassTint;
+static BOOL glassInteractive;
+
+void SGGlassSetLook(NSInteger style, UIColor *tint, BOOL interactive) {
+    glassStyle = style;
+    glassTint = tint;
+    glassInteractive = interactive;
+}
+
 UIVisualEffect *SGGlassEffect(void) {
     Class glass = NSClassFromString(@"UIGlassEffect");
-    if ([glass respondsToSelector:@selector(effectWithStyle:)]) return [glass effectWithStyle:0];
+    if ([glass respondsToSelector:@selector(effectWithStyle:)]) {
+        UIVisualEffect *effect = [glass effectWithStyle:glassStyle];
+        if (glassTint) [effect setValue:glassTint forKey:@"tintColor"];
+        if (glassInteractive) [effect setValue:@YES forKey:@"interactive"];
+        return effect;
+    }
     return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
 }
 
@@ -18,8 +33,7 @@ BOOL SGUseLegacyGlass(void) {
     static BOOL on;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        if (@available(iOS 26.0, *)) return;
-        on = SGRedesignedUI() && SGFlag(SGKeyLegacyGlass, NO) && SGLegacyGlassAvailable();
+        on = SGLegacyGlassAvailable() && SGRedesignedUI() && SGFlag(SGKeyLegacyGlass, NO);
     });
     return on;
 }
@@ -78,28 +92,43 @@ void SGShapeGlass(UIView *glass, CGFloat radius, BOOL capsule) {
     // The classes and what they answer to are fixed once loaded; whether this pane takes a configuration is asked each time.
     static Class config, cornerRadius;
     static BOOL capsules, uniform;
+    static id cachedCapsule;
+    static NSCache<NSNumber *, id> *uniformShapes;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         config = NSClassFromString(@"UICornerConfiguration");
         cornerRadius = NSClassFromString(@"UICornerRadius");
         capsules = [config respondsToSelector:@selector(capsuleConfiguration)];
         uniform = [config respondsToSelector:@selector(configurationWithUniformRadius:)] && [cornerRadius respondsToSelector:@selector(fixedRadius:)];
+        if (capsules) cachedCapsule = [config capsuleConfiguration];
+        if (uniform) {
+            uniformShapes = [NSCache new];
+            uniformShapes.countLimit = 32;
+        }
     });
     id shape = nil;
     if (config && [glass respondsToSelector:@selector(setCornerConfiguration:)]) {
         if (capsule && capsules) {
-            shape = [config capsuleConfiguration];
+            shape = cachedCapsule;
         } else if (uniform) {
-            shape = [config configurationWithUniformRadius:[cornerRadius fixedRadius:radius]];
+            NSNumber *radiusKey = @(radius);
+            shape = [uniformShapes objectForKey:radiusKey];
+            if (!shape) {
+                shape = [config configurationWithUniformRadius:[cornerRadius fixedRadius:radius]];
+                if (shape) [uniformShapes setObject:shape forKey:radiusKey];
+            }
         }
     }
     if (shape) {
-        [glass setCornerConfiguration:shape];
-        glass.clipsToBounds = NO;
+        BOOL same = [glass respondsToSelector:@selector(cornerConfiguration)] &&
+                    [((id (*)(id, SEL))objc_msgSend)(glass, @selector(cornerConfiguration)) isEqual:shape];
+        if (!same) [glass setCornerConfiguration:shape];
+        if (glass.clipsToBounds) glass.clipsToBounds = NO;
     } else {
-        glass.layer.cornerRadius = capsule ? glass.bounds.size.height / 2 : radius;
-        glass.layer.cornerCurve = kCACornerCurveContinuous;
-        glass.clipsToBounds = YES;
+        CGFloat wantRadius = capsule ? glass.bounds.size.height / 2 : radius;
+        if (glass.layer.cornerRadius != wantRadius) glass.layer.cornerRadius = wantRadius;
+        if (glass.layer.cornerCurve != kCACornerCurveContinuous) glass.layer.cornerCurve = kCACornerCurveContinuous;
+        if (!glass.clipsToBounds) glass.clipsToBounds = YES;
     }
 }
 

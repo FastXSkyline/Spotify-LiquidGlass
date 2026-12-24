@@ -1,4 +1,5 @@
 #import "DJArtworkIdentity.h"
+#import "Core/SGViewTree.h"
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -67,10 +68,10 @@ static BOOL isDedicatedDJComponent(UIView *card) {
     // Unlike a title, Spotify's dedicated DJ Home component is not an
     // arbitrary playlist and cannot be impersonated by naming a playlist DJ.
     for (UIView *v = card, *stop = card.superview.superview.superview.superview; v && v != stop; v = v.superview) {
-        NSString *name = NSStringFromClass(v.class);
-        if ([name containsString:@"DJMDCView"] ||
-            [name containsString:@"DJMDCElement"] ||
-            [name containsString:@"Discovery_DJElementKit"]) return YES;
+        Class cls = v.class;
+        if (SGClassNamed(cls, @"DJMDCView") ||
+            SGClassNamed(cls, @"DJMDCElement") ||
+            SGClassNamed(cls, @"Discovery_DJElementKit")) return YES;
         // These hooks are used from an image under a known card: do not walk
         // outside the card into neighbouring, unrelated Home elements.
         if ([v isKindOfClass:UIWindow.class]) break;
@@ -127,8 +128,6 @@ UIView *SGDJArtworkEnclosingCard(UIView *holder) {
     return card;
 }
 
-// The fallback is limited to cards published by Spotify; a DJ title and an
-// absent raster are never sufficient evidence for a user-created playlist.
 @interface SGDJArtworkPlaceholderState : NSObject
 @property (nonatomic, weak) UIView *card;
 @property (nonatomic) CFAbsoluteTime firstMissing;
@@ -145,7 +144,7 @@ static BOOL sgIsVitrineOverlay(UIView *view) {
 }
 
 static BOOL sgIsPlaceholder(UIView *view) {
-    return [NSStringFromClass(view.class) containsString:@"Placeholder"];
+    return SGClassNamed(view.class, @"Placeholder");
 }
 
 // The Spotify cover may be backed by UIImageView.image *or* by a layer with
@@ -172,9 +171,6 @@ static BOOL sgNativeUIImage(UIView *view, NSUInteger depth) {
     return NO;
 }
 
-// The publisher (final accessibility field) is required for a generic Home or
-// Recents playlist card. Native artwork remains authoritative for fallbacks;
-// a user-created playlist titled DJ is rejected even if it has no bitmap.
 BOOL SGDJArtworkNeedsPlaceholder(UIView *card, UIView *holder, BOOL *retry) {
     if (retry) *retry = NO;
     if (!holder) return NO;

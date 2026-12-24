@@ -1,11 +1,12 @@
-// Settings page and category metadata for SponsorBlock.
 // Ported from EeveeSpotify Reincarnated (GPL-3.0) and Spot-SponsorBlock-Extension.
 
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "Settings/SGPageStyle.h"
 #import "SGSponsorBlock.h"
+#import "SGSponsorBlockAPI.h"
 #import "SGSponsorBlockOverlay.h"
+#import "SGSponsorBlockContribute.h"
 
 typedef struct {
     __unsafe_unretained NSString *key;
@@ -142,7 +143,7 @@ NSString *SGSponsorBlockSummary(void) {
     for (size_t i = 0; i < kCategoryCount; i++) {
         if (SGSponsorBlockCategoryBehavior(kCategories[i].key) != SGSponsorBlockBehaviorOff) active++;
     }
-    return active ? [NSString stringWithFormat:@"%lu active", (unsigned long)active] : @"None";
+    return active ? [NSString stringWithFormat:SGL(@"%lu active"), (unsigned long)active] : @"None";
 }
 
 BOOL SGSponsorBlockSubSwitchEnabled(NSString *key) {
@@ -184,27 +185,36 @@ static UIViewController *sponsorBlockAdvancedPage(void) {
     __block __weak SGModPage *weakPage = nil;
 
     SGModRow *serverRow = SGWithSymbol(SGActionRow(@"Server URL", @"Custom SponsorBlock API server address", ^{
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Server URL"
-                                                                       message:@"Enter custom SponsorBlock API server address (default: https://sponsor.ajay.app)"
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Server URL")
+                                                                       message:SGL(@"Enter custom SponsorBlock API server address (default: https://sponsor.ajay.app)")
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         __weak UIAlertController *weakAlert = alert;
+        UIAlertAction *save = [UIAlertAction actionWithTitle:SGL(@"Save") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            UITextField *tf = weakAlert.textFields.firstObject;
+            SGSetSponsorBlockServerURL(tf.text);
+            SGSponsorBlockReload();
+            [weakPage.tableView reloadData];
+        }];
+        // An address that is not https with a host would be stored as the default without a word, so Save waits
+        // for one that is; an empty field is the default and can be saved.
+        __weak UIAlertAction *weakSave = save;
         [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
             textField.placeholder = @"https://sponsor.ajay.app";
             textField.text = SGSponsorBlockServerURL();
             textField.keyboardType = UIKeyboardTypeURL;
             textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
             textField.autocorrectionType = UITextAutocorrectionTypeNo;
+            [textField addAction:[UIAction actionWithHandler:^(UIAction *action) {
+                weakSave.enabled = SGSponsorBlockServerURLIsValid(weakAlert.textFields.firstObject.text);
+            }] forControlEvents:UIControlEventEditingChanged];
         }];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-            UITextField *tf = weakAlert.textFields.firstObject;
-            SGSetSponsorBlockServerURL(tf.text);
-            [weakPage.tableView reloadData];
-        }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Reset to Default" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [alert addAction:save];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Reset to Default") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
             SGSetSponsorBlockServerURL(nil);
+            SGSponsorBlockReload();
             [weakPage.tableView reloadData];
         }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
         presentDarkAlert(alert);
     }), @"network");
     serverRow.value = ^NSString *{
@@ -225,11 +235,11 @@ static UIViewController *sponsorBlockAdvancedPage(void) {
         ^double { return SGSponsorBlockPromptDuration(); },
         ^(double value) { SGSetSponsorBlockPromptDuration(value); },
         ^NSString *(double value) {
-            return value >= SGSponsorBlockPromptDurationInfinite ? @"Until end" : [NSString stringWithFormat:@"%.0fs", value];
+            return value >= SGSponsorBlockPromptDurationInfinite ? SGL(@"Until end") : [NSString stringWithFormat:@"%.0fs", value];
         });
 
     SGModRow *resetAction = SGWithSymbol(SGActionRow(@"Reset advanced settings", @"Restore default server and duration settings", ^{
-        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Reset what?"
+        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:SGL(@"Reset what?")
                                                                         message:nil
                                                                  preferredStyle:UIAlertControllerStyleActionSheet];
         void (^resetSettings)(BOOL) = ^(BOOL includeStats) {
@@ -243,16 +253,16 @@ static UIViewController *sponsorBlockAdvancedPage(void) {
             SGSetSponsorBlockToastDuration(3.0);
             SGSetSponsorBlockPromptDuration(SGSponsorBlockPromptDurationInfinite);
             SGSetSponsorBlockServerURL(nil);
-            SGSponsorBlockPreferencesDidChange();
+            SGSponsorBlockReload();
             [weakPage.tableView reloadData];
         };
-        [sheet addAction:[UIAlertAction actionWithTitle:@"Settings (toggles + categories + colors)" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [sheet addAction:[UIAlertAction actionWithTitle:SGL(@"Settings (toggles + categories + colors)") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
             resetSettings(NO);
         }]];
-        [sheet addAction:[UIAlertAction actionWithTitle:@"Everything (settings + statistics)" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [sheet addAction:[UIAlertAction actionWithTitle:SGL(@"Everything (settings + statistics)") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
             resetSettings(YES);
         }]];
-        [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [sheet addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
         UIView *source = weakPage.view ?: SGTopController().view;
         sheet.popoverPresentationController.sourceView = source;
         sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(source.bounds), CGRectGetMidY(source.bounds), 1, 1);
@@ -268,6 +278,64 @@ static UIViewController *sponsorBlockAdvancedPage(void) {
     ] footer:nil];
     weakPage = page;
     return page;
+}
+
+// Submitting and voting: the switch, and the private id that is made at the first use. The id is not shown.
+static SGModSection *contributeSection(void (^reload)(void)) {
+    SGModRow *contribute = SGWithSymbol(SGOptionRow(@"Submit and vote", nil, SGKeySponsorBlockContribute), @"square.and.pencil");
+    contribute.changed = ^(BOOL on) { SGSponsorBlockPreferencesDidChange(); };
+
+    SGModRow *identity = SGWithSymbol(SGStatRow(@"Private user ID", ^NSString *{
+        NSString *server = SGSponsorBlockServerURL(), *other = SGSponsorBlockOtherUserIDServer(server);
+        if (SGSponsorBlockUserID(server)) return SGL(@"Saved");
+        return other ? [NSString stringWithFormat:SGL(@"Saved for %@"), other] : SGL(@"Made at first use");
+    }), @"person.badge.key");
+
+    SGModRow *paste = SGWithSymbol(SGActionRow(@"Use an existing ID", nil, ^{
+        NSString *server = SGSponsorBlockServerURL();
+        NSString *message = [NSString stringWithFormat:@"%@\n%@: %@", SGL(@"Paste your private SponsorBlock user ID. Keep it secret."),
+                             SGL(@"Server"), SGSponsorBlockServerName(server)];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Use an existing ID")
+                                                                        message:message
+                                                                 preferredStyle:UIAlertControllerStyleAlert];
+        __weak UIAlertController *weakAlert = alert;
+        UIAlertAction *save = [UIAlertAction actionWithTitle:SGL(@"Save") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            SGSponsorBlockSetUserID(weakAlert.textFields.firstObject.text, server);
+            reload();
+        }];
+        save.enabled = NO;
+        __weak UIAlertAction *weakSave = save;
+        [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+            textField.secureTextEntry = YES;
+            textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            textField.autocorrectionType = UITextAutocorrectionTypeNo;
+            [textField addAction:[UIAction actionWithHandler:^(UIAction *action) {
+                NSString *text = [weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                weakSave.enabled = SGSponsorBlockUserIDIsValid(text);
+            }] forControlEvents:UIControlEventEditingChanged];
+        }];
+        [alert addAction:save];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        presentDarkAlert(alert);
+    }), @"key");
+
+    SGModRow *reset = SGWithSymbol(SGActionRow(@"Reset ID", nil, ^{
+        NSString *server = SGSponsorBlockServerURL();
+        NSString *message = [NSString stringWithFormat:@"%@\n\n%@: %@", SGL(@"A new ID is made at your next submission or vote. The old one cannot be recovered, so your past submissions stop being yours."),
+                             SGL(@"Server"), SGSponsorBlockServerName(server)];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Reset ID?")
+                                                                        message:message
+                                                                 preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Reset") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+            SGSponsorBlockResetUserID(server);
+            reload();
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        presentDarkAlert(alert);
+    }), @"arrow.counterclockwise");
+
+    return SGNotedSection(@"Contribute", @[contribute, identity, paste, reset],
+                          @"Adds SponsorBlock to the player's ⋯ menu for episodes and a vote button to the skip banner. What you send is public.");
 }
 
 UIViewController *SGSponsorBlockSettingsPage(void) {
@@ -291,14 +359,14 @@ UIViewController *SGSponsorBlockSettingsPage(void) {
     }
 
     SGModRow *resetCategoriesRow = SGWithSymbol(SGActionRow(@"Reset categories and colors", @"Restore default behaviors and segment colors", ^{
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset categories and colors?"
-                                                                        message:@"This restores all categories to their default behaviors and segment colors."
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Reset categories and colors?")
+                                                                        message:SGL(@"This restores all categories to their default behaviors and segment colors.")
                                                                  preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Reset") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
             SGResetSponsorBlockCategoriesToDefaults();
             [weakPage.tableView reloadData];
         }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
         presentDarkAlert(alert);
     }), @"arrow.counterclockwise");
     [categories addObject:resetCategoriesRow];
@@ -314,14 +382,14 @@ UIViewController *SGSponsorBlockSettingsPage(void) {
     }), @"clock");
 
     SGModRow *resetStatsRow = SGWithSymbol(SGActionRow(@"Reset statistics", nil, ^{
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset statistics?"
-                                                                        message:@"This clears your skipped segment count and time saved."
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Reset statistics?")
+                                                                        message:SGL(@"This clears your skipped segment count and time saved.")
                                                                  preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Reset") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
             SGResetSponsorBlockStats();
             [weakPage.tableView reloadData];
         }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
         presentDarkAlert(alert);
     }), @"trash");
 
@@ -336,6 +404,7 @@ UIViewController *SGSponsorBlockSettingsPage(void) {
     SGModPage *page = [[SGModPage alloc] initWithTitle:@"SponsorBlock" intro:nil sections:@[
         SGNotedSection(nil, @[overlay, toast, haptics, respectManual], headerSectionFooter),
         SGNotedSection(@"Categories", categories, categoriesFooter),
+        contributeSection(^{ [weakPage.tableView reloadData]; }),
         SGSection(nil, @[advancedNav]),
         SGSection(@"Statistics", @[statRow, timeRow, resetStatsRow]),
         SGNotedSection(@"Credits", @[eeveeLink, extLink, sbLink], creditsFooter),

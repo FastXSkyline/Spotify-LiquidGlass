@@ -94,6 +94,7 @@ static UIWindow *activeWindow(UIWindow *window) {
 
 @interface NSObject (SGSymbolEffects)
 + (id)effect;
+- (id)effectWithIterative;
 + (id)optionsWithRepeating;
 - (id)optionsWithSpeed:(double)speed;
 + (id)replaceDownUpTransition;
@@ -106,6 +107,8 @@ static UIFont *footnoteTabularFont(void) {
     UIFont *base = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     return [UIFont monospacedDigitSystemFontOfSize:base.pointSize weight:UIFontWeightRegular];
 }
+
+NSString *const SGNoticeWorking = @"waveform";
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunguarded-availability-new"
@@ -127,16 +130,18 @@ static void applySymbolToIcon(UIImageView *icon, NSString *symbol, NSString *pre
         if ([icon respondsToSelector:@selector(removeAllSymbolEffects)]) {
             if (persistent) {
                 if (symbolChanged || persistentChanged) {
-                    Class pulseCls = NSClassFromString(@"NSSymbolPulseEffect");
+                    BOOL working = [symbol isEqualToString:SGNoticeWorking];
+                    Class effectCls = NSClassFromString(working ? @"NSSymbolVariableColorEffect" : @"NSSymbolPulseEffect");
                     Class optsCls = NSClassFromString(@"NSSymbolEffectOptions");
-                    if ([pulseCls respondsToSelector:@selector(effect)] &&
+                    if ([effectCls respondsToSelector:@selector(effect)] &&
                         [optsCls respondsToSelector:@selector(optionsWithRepeating)] &&
                         [icon respondsToSelector:@selector(addSymbolEffect:options:animated:)]) {
                         id opts = [optsCls optionsWithRepeating];
                         if ([opts respondsToSelector:@selector(optionsWithSpeed:)]) {
-                            opts = [opts optionsWithSpeed:0.2];
+                            opts = [opts optionsWithSpeed:working ? 1 : 0.2];
                         }
-                        [icon addSymbolEffect:[pulseCls effect] options:opts animated:YES];
+                        id effect = [effectCls effect];
+                        [icon addSymbolEffect:working ? [effect effectWithIterative] : effect options:opts animated:YES];
                     }
                 }
             } else if (persistentChanged || symbolChanged) {
@@ -148,6 +153,9 @@ static void applySymbolToIcon(UIImageView *icon, NSString *symbol, NSString *pre
     }
 }
 #pragma clang diagnostic pop
+
+// Seconds until it leaves. One that says what went wrong and what to do about it takes longer to read than an outcome.
+static NSTimeInterval stayOf(NSString *detail, NSString *symbol) { return detail && ![symbol hasPrefix:@"exclamationmark"] ? 2.5 : 4; }
 
 // The outcome as a glass capsule under the Dynamic Island, the way the system confirms an action.
 // It materializes on a critically damped spring, leaves the way it came, and a tap or an upward
@@ -188,13 +196,18 @@ static __weak SGAlbumQueueNotice *sg_notice;
 
     if (!persistent) {
         uint64_t gen = notice->_generation;
-        NSTimeInterval stay = detail ? 2.5 : 4;
+        NSTimeInterval stay = stayOf(detail, symbol);
         __weak SGAlbumQueueNotice *weakNotice = notice;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(stay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             SGAlbumQueueNotice *strongNotice = weakNotice;
             if (strongNotice && strongNotice->_generation == gen) [strongNotice leave:0];
         });
     }
+}
+
++ (void)hideTitled:(NSString *)title {
+    SGAlbumQueueNotice *notice = sg_notice;
+    if (notice && [notice->_top.text isEqualToString:title]) [notice leave:0];
 }
 
 - (void)updateTitle:(NSString *)title detail:(NSString *)detail symbol:(NSString *)symbol persistent:(BOOL)persistent {
@@ -237,7 +250,7 @@ static __weak SGAlbumQueueNotice *sg_notice;
 
     if (!persistent) {
         uint64_t gen = _generation;
-        NSTimeInterval stay = detail ? 2.5 : 4;
+        NSTimeInterval stay = stayOf(detail, symbol);
         __weak SGAlbumQueueNotice *weakNotice = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(stay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             SGAlbumQueueNotice *strongNotice = weakNotice;
@@ -263,6 +276,7 @@ static __weak SGAlbumQueueNotice *sg_notice;
     _top.numberOfLines = 0;
     _top.textAlignment = detail ? NSTextAlignmentNatural : NSTextAlignmentCenter;
     _bottom = [UILabel new];
+    _bottom.numberOfLines = 0;
     _bottom.text = detail;
     _bottom.font = footnoteTabularFont();
     // secondaryLabelColor reads under 3:1 on the tinted glass; this reads about 5.7:1.
@@ -430,7 +444,7 @@ void SGAlbumQueueInstall(UIViewController *menu) {
         row = [[SGAlbumQueueRow alloc] initWithFrame:CGRectZero];
         row.menu = menu;
         objc_setAssociatedObject(menu, &kRowKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        SGLog(@"album queue: row offered for %@", uri);
+        SGLog(@"album queue: row offered");
     }
     row.uri = uri;
     CGFloat height = MAX(56, [UIFont preferredFontForTextStyle:UIFontTextStyleBody].lineHeight + 24);

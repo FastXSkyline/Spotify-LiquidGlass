@@ -8,13 +8,17 @@ static bool step(SGRMinimizeTrack *t, CGFloat offset) { return SGRMinimizeStep(t
 
 int main(void) {
     SGRMinimizeTrack t = {-100, false};
+    SGRMinimizeTrack bounce = {-140, false};
+    assert(SGRMinimizeProgress(&bounce, -94, -100, 2000) == 0.25); // clamps pre-overscroll turn to top
+    assert(SGRMinimizeProgress(&t, -88, -100, 2000) == 0.5); // half way to the 24pt threshold: 50% pre-minimize squish
     assert(!step(&t, -90));          // a little way down: a finger resting
     assert(!step(&t, -77));
     assert(step(&t, -76));           // 24 down from the top: minimized
+    assert(SGRMinimizeProgress(&t, -76, -100, 2000) == 0);   // once minimized, squish resets to 0
     assert(step(&t, 600));           // further down
     assert(step(&t, 590));           // a jitter back up is not a scroll up
     assert(!step(&t, 576));          // 24 back up from the lowest point, mid-list: expanded
-    assert(!step(&t, 560));          // still going up
+    assert(!step(&t, 560));
     assert(step(&t, 584));           // down again from where it turned
     assert(step(&t, 2000));          // the foot
     assert(step(&t, 2080));          // pulled past it

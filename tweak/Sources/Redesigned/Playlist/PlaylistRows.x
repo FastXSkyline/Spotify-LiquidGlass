@@ -11,7 +11,8 @@
 // the Kit's would be cut off by the box the element framework measured for it.
 //
 // The playlist action row keeps its measured height below iOS 26 so its glass chips can draw and respond
-// to taps. On iOS 26 and later it collapses, with the actions available from the playlist's ⋯ menu.
+// to taps. On iOS 26 and later it collapses, with the actions available from the playlist's ⋯ menu, unless Glass
+// playlist chips is on, which shows the row on glass (PlaylistChipsGlass.x).
 // The menu uses Spotify's own controls on both paths.
 //
 // Not every cell of the list is a track row. Under the tracks Spotify puts the extender -- Recommended
@@ -23,10 +24,13 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Playlist.h"
 
-// Under the text rather than the whole row, as the Music app draws it; the trailing end clears the page margin.
-static const CGFloat kHairline = 0.5, kHairlineGap = 12;
+// Under the text rather than the whole row, as the Music app draws it, one pixel thick; the trailing end clears the
+// page margin.
+static const CGFloat kHairlineGap = 12;
 
-static char kRowKey, kTrackRowKey, kArtKey, kArtHolderKey, kSubtitleKey, kLineKey, kToolbarKey;
+static char kRowKey, kTrackRowKey, kArtKey, kArtHolderKey, kSubtitleKey, kLineKey;
+// Whether the action row closes up, as of launch.
+static BOOL sCollapsesActions;
 
 @interface SGRRowArtHolder : NSObject
 @property (nonatomic, weak) UIView *view;
@@ -44,23 +48,9 @@ static void clearSurface(UIView *view) {
     if (color && SGIsBaseSurface(color.CGColor)) view.backgroundColor = UIColor.clearColor;
 }
 
-static void applyHairline(UIView *row, CGFloat leading) {
-    CALayer *line = objc_getAssociatedObject(row, &kLineKey);
-    if (!line) {
-        line = [CALayer layer];
-        line.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12].CGColor;
-        line.zPosition = 1;
-        objc_setAssociatedObject(row, &kLineKey, line, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (line.superlayer != row.layer) [row.layer addSublayer:line];
-    CGRect bounds = row.bounds;
-    CGRect frame = CGRectMake(leading, bounds.size.height - kHairline,
-                              MAX(0, bounds.size.width - leading - SGRSideMargin), kHairline);
-    if (CGRectEqualToRect(line.frame, frame)) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    line.frame = frame;
-    [CATransaction commit];
+// As long as the cell is wide: the row in it takes a new width only after this pass.
+static void applyHairline(UIView *row, UIView *cell, CGFloat leading) {
+    SGRLayoutHairline(row, &kLineKey, leading, MAX(0, cell.bounds.size.width - leading - SGRSideMargin));
 }
 
 // Where the artwork has no Encore.ImageView of its own (Track.Row): the holder the picture is drawn in, a private
@@ -69,9 +59,8 @@ static UIView *artHolderIn(UIView *row) {
     SGRRowArtHolder *box = objc_getAssociatedObject(row, &kArtHolderKey);
     UIView *cached = box.view;
     if (cached && [cached isDescendantOfView:row]) return cached;
-    __block UIView *found = nil;
-    SGForEachView(row, ^(UIView *v) {
-        if (!found && [NSStringFromClass(v.class) hasSuffix:@"ImageViewHolder"]) found = v;
+    UIView *found = SGFirstView(row, ^BOOL(UIView *v) {
+        return SGClassEndsWith(v.class, @"ImageViewHolder");
     });
     if (found) {
         if (!box) {
@@ -111,10 +100,11 @@ static BOOL applyRow(UIView *cell) {
     SGForEachView(subtitle, ^(UIView *v) {
         if (![v isKindOfClass:UILabel.class]) return;
         UILabel *label = (UILabel *)v;
-        if (![label.textColor isEqual:SGRSecondary()]) label.textColor = SGRSecondary();
+        if (![label.textColor isEqual:SGRPageSecondary()]) label.textColor = SGRPageSecondary();
     });
 
-    applyHairline(row, leading);
+    SGRTintPlayingRow(row, SGRPlaylistFieldColor(cell));
+    applyHairline(row, cell, leading);
     return YES;
 }
 
@@ -125,15 +115,21 @@ static BOOL applyRow(UIView *cell) {
     if (!SGRPlaylistHeaderOf(cell)) return;
     SGRClearCellPaint(cell);
     // A track row is not the curation row, so only the other cells are searched for its toolbar.
-    if (!applyRow(cell)) SGRPlaylistTakeCuration(cell);
+    if (applyRow(cell)) return;
+    SGRPlaylistTakeCuration(cell);
+    SGRLiftGrays(cell);
 }
 
 - (UICollectionViewLayoutAttributes *)preferredLayoutAttributesFittingAttributes:(UICollectionViewLayoutAttributes *)attributes {
     UICollectionViewLayoutAttributes *result = %orig;
-    if (SGBelowiOS26()) return result;
-    if (!SGRFindByIdentifier((UIView *)self, SGRPlaylistCurationIdentifier, &kToolbarKey)) return result;
+    // A track row, remembered on its cell, is not searched for the action row.
+    if (!sCollapsesActions || rowIn((UIView *)self) || !SGRPlaylistCurationIn((UIView *)self)) return result;
     result.size = CGSizeMake(result.size.width, 0);
-    ((UIView *)self).clipsToBounds = YES;
+    // Drawn outside the cell, the row is not cut off with it, and Spotify 9.1.90 leaves it on screen once the closed
+    // cell is hidden (simulator, 2026-12-22). The cell itself is reused for other rows, so it is only clipped.
+    UIView *content = SGCellContent((UIView *)self);
+    if (content == (UIView *)self) content.clipsToBounds = YES;
+    else SGRConceal(content);
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"redesign playlist: curation pills asked for a height, answered 0"); });
     return result;
@@ -154,6 +150,7 @@ static BOOL applyRow(UIView *cell) {
 
 %ctor {
     if (!SGRedesignedUI()) return;
+    sCollapsesActions = !SGBelowiOS26() && !SGHidden(SGRKeyPlaylistGlassChips);
     %init;
     SGRequireClasses(@[@"_TtC35ListUXPlatform_FreeTierPlaylistImpl25ElementCollectionViewCell", @"SPTEncoreSwipeableTableViewCell"]);
 }

@@ -3,10 +3,11 @@
 // of the track's metadata, read as a picture or a readable file, then in the system's now playing info,
 // taken only while its title and artist agree with the track's.
 //
-// Threading: main thread. A picture found is kept per track; a miss is tried again after a second, since
-// the now playing info may not have caught up with the track yet.
+// Threading: main thread. The pictures used last are kept, and on a memory warning the playing track's alone; a miss
+// is tried again after a second, since the now playing info may not have caught up with the track yet.
 #import <MediaPlayer/MediaPlayer.h>
 #import "Core/SGCore.h"
+#import "Core/SGLRU.h"
 #import "Headers/SPTPlayer.h"
 #import "Shared/Player/PlayerState.h"
 #import "LocalFiles.h"
@@ -15,21 +16,28 @@ static const NSUInteger kKept = 8;
 static const NSTimeInterval kRetry = 1;
 static const CGFloat kSide = 1200;
 
-static NSMutableDictionary<NSString *, UIImage *> *sg_found;
+// By the key that the playing track is known by, so the table does not let go of its cover.
+static SGLRU<NSString *, UIImage *> *sg_found;
 static NSMutableDictionary<NSString *, NSDate *> *sg_missed;
 
-// A file URL, an absolute path, or a spotify:localfileimage:<percent-encoded path> address. Spotify's
-// -[NSURL spt_localFileImagePath] reads the same part but throws on an address with fewer parts (#157).
+// Only local paths and Spotify's local-image URI carry a file to read. In 9.1.90,
+// spt_localFileImagePath blindly indexes spotifyURIComponents[2]; NSURL answering
+// that selector does not make an arbitrary metadata URL safe to pass to it.
+// Decode the known URI here, without entering that unchecked Spotify parser.
 static NSString *pathIn(id value) {
     NSString *string = [value isKindOfClass:NSURL.class] ? [value absoluteString] : value;
     if (![string isKindOfClass:NSString.class]) return nil;
     if ([string hasPrefix:@"/"]) return string;
     NSURL *url = [NSURL URLWithString:string];
     if (url.isFileURL) return url.path;
-    NSArray<NSString *> *parts = [string componentsSeparatedByString:@":"];
-    if (parts.count < 3 || ![parts[0] isEqualToString:@"spotify"] || ![parts[1] isEqualToString:@"localfileimage"]) return nil;
-    NSString *path = parts[2].stringByRemovingPercentEncoding;
-    return path.length ? path : nil;
+    // The string, not the URL: iOS 16's URLWithString: gives nil for an unescaped character.
+    NSString *prefix = @"spotify:localfileimage:";
+    if (![string hasPrefix:prefix]) return nil;
+    NSString *encoded = [string substringFromIndex:prefix.length];
+    // The path is one URI component: any ':' belonging to it must be escaped.
+    if (!encoded.length || [encoded containsString:@":"]) return nil;
+    NSString *path = encoded.stringByRemovingPercentEncoding;
+    return [path hasPrefix:@"/"] ? path : nil;
 }
 
 static UIImage *fromMetadata(NSDictionary *metadata) {
@@ -63,10 +71,15 @@ UIImage *SGLocalFileFallbackCover(SPTPlayerTrack *track) {
     // A cover picked in Edit info comes through Spotify's own loader and wins.
     if (!SGLocalFileIs(uri) || SGLocalFileCoverPath(SGLocalFileEditFor(uri))) return nil;
     if (!sg_found) {
-        sg_found = [NSMutableDictionary dictionary];
+        sg_found = [[SGLRU alloc] initWithLimit:kKept];
         sg_missed = [NSMutableDictionary dictionary];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:nil
+                                                    usingBlock:^(NSNotification *note) {
+            for (NSString *key in sg_found.allKeys) if (![key isEqualToString:SGLRUPlaying()]) [sg_found removeObjectForKey:key];
+        }];
     }
-    UIImage *image = sg_found[uri];
+    NSString *key = SGLocalFileLyricsKey(uri);
+    UIImage *image = sg_found[key];
     if (image) return image;
     NSDate *missed = sg_missed[uri];
     if (missed && -missed.timeIntervalSinceNow < kRetry) return nil;
@@ -82,9 +95,8 @@ UIImage *SGLocalFileFallbackCover(SPTPlayerTrack *track) {
         sg_missed[uri] = NSDate.date;
         return nil;
     }
-    if (sg_found.count >= kKept) [sg_found removeAllObjects];
-    sg_found[uri] = image;
+    sg_found[key] = image;
     [sg_missed removeObjectForKey:uri];
-    SGLog(@"local files: %@ has its cover from %@", uri, source);
+    SGLog(@"local files: a track has its cover from %@", source);
     return image;
 }

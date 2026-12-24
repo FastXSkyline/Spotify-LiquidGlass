@@ -3,24 +3,18 @@
 #import <sys/utsname.h>
 #import "Core/SGCore.h"
 #import "Shared/AdBlock/AdBlock.h"
+#import "Shared/AudioEffects/AudioEffectsPresets.h"
 #import "Shared/Lyrics/Lyrics.h"
+#import "Shared/Player/PodcastChapters.h"
 #import "Settings/SGPageStyle.h"
 #import "About.h"
+#import "ImportShape.h"
 #import "Redesigned/Player/Player.h"
 
 // Every key under the prefix travels, the way the reset sweeps them, so a new switch needs nothing
-// here. What is left out belongs to this install rather than to its user's choices.
+// here. What is left out belongs to this install rather than to its user's choices (SGPrefsKeyIsInstallState).
 static BOOL isSetting(NSString *key) {
-    if (![key hasPrefix:@"spotifyglass."]) return NO;
-    for (NSString *local in @[@"spotifyglass.adblock.counts", @"spotifyglass.privacy.counts",
-                              @"spotifyglass.sponsorblock.skipCount", @"spotifyglass.sponsorblock.timeSaved",
-                              @"spotifyglass.update.", @"spotifyglass.signing.", @"spotifyglass.onboarding.",
-                              @"spotifyglass.navbar.stock", @"spotifyglass.redesign.navbar.stock",
-                              @"spotifyglass.automix.saved", @"spotifyglass.lossless.savedQuality",
-                              @"spotifyglass.liveActivity.startedAt"]) {
-        if ([key hasPrefix:local]) return NO;
-    }
-    return YES;
+    return [key hasPrefix:@"spotifyglass."] && !SGPrefsKeyIsInstallState(key);
 }
 
 static NSDictionary *storedDefaults(void) {
@@ -30,8 +24,9 @@ static NSDictionary *storedDefaults(void) {
 static void showAlert(NSString *title, NSString *message, UIAlertAction *confirm) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
     if (confirm) [alert addAction:confirm];
-    [alert addAction:[UIAlertAction actionWithTitle:confirm ? @"Cancel" : @"OK" style:UIAlertActionStyleCancel handler:nil]];
-    [SGTopController() presentViewController:alert animated:YES completion:nil];
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(confirm ? @"Cancel" : @"OK") style:UIAlertActionStyleCancel handler:nil]];
+    // The file picker can still be closing, with nothing to present over.
+    SGPresentAfterMenu(alert);
 }
 
 void SGExportSettings(void) {
@@ -48,13 +43,10 @@ void SGExportSettings(void) {
     NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"spotifyglass-settings.json"]];
     [data writeToURL:url atomically:YES];
 
-    UIViewController *top = SGTopController();
-    UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
-    sheet.popoverPresentationController.sourceView = top.view;
-    [top presentViewController:sheet animated:YES completion:nil];
+    SGShareFile(url, nil);
 }
 
-void SGShareDiagnostics(void) {
+NSURL *SGWriteDiagnosticsFile(void) {
     NSMutableString *text = [NSMutableString string];
     struct utsname machine;
     uname(&machine);
@@ -74,9 +66,11 @@ void SGShareDiagnostics(void) {
     [text appendString:@"\n== log, this launch\n"];
     NSError *error;
     OSLogStore *store = [OSLogStore storeWithScope:OSLogStoreCurrentProcessIdentifier error:&error];
-    // FLEX builds dump the screen's views into the log, page after page; the report keeps the lines.
+    // FLEX builds dump the screen's views into the log, page after page; the report keeps the lines. The driver's
+    // hold its token and the phone's address.
     NSPredicate *ours = [NSPredicate predicateWithFormat:
-        @"composedMessage BEGINSWITH '[spotifyglass]' AND NOT composedMessage BEGINSWITH '[spotifyglass] screen dump'"];
+        @"composedMessage BEGINSWITH '[spotifyglass]' AND NOT composedMessage BEGINSWITH '[spotifyglass] screen dump'"
+        @" AND NOT composedMessage BEGINSWITH '[spotifyglass] driver:'"];
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     for (OSLogEntry *entry in [store entriesEnumeratorWithOptions:0 position:nil predicate:ours error:&error]) {
         [lines addObject:[NSString stringWithFormat:@"%@ %@", entry.date, [entry.composedMessage substringFromIndex:15]]];
@@ -85,28 +79,39 @@ void SGShareDiagnostics(void) {
     NSUInteger keep = MIN(lines.count, 1500);
     [text appendString:[[lines subarrayWithRange:NSMakeRange(lines.count - keep, keep)] componentsJoinedByString:@"\n"]];
     if (!lines.count) [text appendFormat:@"(none: %@)", error.localizedDescription ?: @"the log is empty"];
+    [text appendString:@"\n\n== sleep timer & chapters\n"];
+    [text appendString:SGPodcastChaptersDiagnosticsText() ?: @"(none)\n"];
     NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
     NSString *config = [NSString stringWithContentsOfURL:[caches URLByAppendingPathComponent:@"Vitrine/live-config.txt"]
                                                 encoding:NSUTF8StringEncoding error:nil];
     [text appendFormat:@"\n\n== config Spotify's server last sent\n%@", config ?: @"(none yet: Spoof Premium is off, or no fetch so far)\n"];
 
     NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"vitrine-diagnostics.txt"]];
-    [text writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    UIViewController *top = SGTopController();
-    UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
-    sheet.popoverPresentationController.sourceView = top.view;
-    [top presentViewController:sheet animated:YES completion:nil];
+    return [text writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil] ? url : nil;
 }
 
-static Class kindOf(id value) {
-    for (Class kind in @[NSNumber.class, NSString.class, NSArray.class, NSDictionary.class]) {
-        if ([value isKindOfClass:kind]) return kind;
-    }
-    return Nil;
+static BOOL sg_preparingDiagnostics;
+
+BOOL SGPreparingDiagnostics(void) {
+    return sg_preparingDiagnostics;
 }
 
-// A key already stored keeps its type: the hooks send boolValue to whatever they find at launch, and
-// an array there would crash Spotify before the reset row could be reached.
+// The log is read off the main thread: a launch hours long has seconds of it.
+void SGShareDiagnostics(void (^changed)(void)) {
+    if (sg_preparingDiagnostics) return;
+    sg_preparingDiagnostics = YES;
+    changed();
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSURL *url = SGWriteDiagnosticsFile();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            sg_preparingDiagnostics = NO;
+            changed();
+            if (url) SGShareFile(url, nil);
+            else showAlert(SGL(@"Share diagnostics"), SGL(@"The diagnostics file could not be written."), nil);
+        });
+    });
+}
+
 // Settings exported by Chroma (spoti.pw 0.50) under its own names, in ours. Its player background knows only
 // Fluid (0) and Animated (1); its artwork sources call Spotify's clips "spotify". Its menu row cache and
 // one-time notices have no counterpart and are left out.
@@ -126,6 +131,7 @@ static NSDictionary *fromChroma(NSDictionary *settings) {
         id value = settings[key];
         if ([dropped containsObject:key]) continue;
         if ([key isEqualToString:@"spotifyglass.redesign.player.backdrop"]) {
+            if (![value isKindOfClass:NSNumber.class]) continue;
             ours[@"spotifyglass.redesign.player.background"] = @([value integerValue] == 1 ? SGRPlayerBackgroundAnimated : SGRPlayerBackgroundFluid);
         } else if ([key isEqualToString:@"spotifyglass.redesign.player.artworksources"] && [value isKindOfClass:NSArray.class]) {
             NSMutableArray *sources = [NSMutableArray array];
@@ -148,13 +154,14 @@ static void importSettings(NSDictionary *settings) {
     NSUInteger skipped = 0;
     for (NSString *key in settings) {
         id value = settings[key];
-        id current = stored[key];
         BOOL fits = isSetting(key)
             && [NSPropertyListSerialization propertyList:value isValidForFormat:NSPropertyListBinaryFormat_v1_0]
-            && (!current || kindOf(current) == kindOf(value));
+            && SGImportFits(key, value, stored[key]);
         if (fits) [store setObject:value forKey:key];
         else skipped++;
     }
+    // The file's headphone corrections are for its own last output: the next launch counts as a move to this phone's.
+    [store removeObjectForKey:SGKeyDSPOutputLast];
     SGLog(@"import: set %lu keys, skipped %lu", (unsigned long)(settings.count - skipped), (unsigned long)skipped);
     SGRestartSpotify();
 }
@@ -169,12 +176,12 @@ static void importSettings(NSDictionary *settings) {
     id file = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     NSDictionary *settings = [file isKindOfClass:NSDictionary.class] ? file[@"settings"] : nil;
     if (![settings isKindOfClass:NSDictionary.class]) {
-        showAlert(@"Not a settings file", @"Pick a file made by Export settings.", nil);
+        showAlert(SGL(@"Not a settings file"), SGL(@"Pick a file made by Export settings."), nil);
         return;
     }
     NSString *mod = [file[@"mod"] isKindOfClass:NSString.class] ? file[@"mod"] : @"unknown";
-    NSString *message = [NSString stringWithFormat:@"Your settings are replaced by the file's, exported from version %@. Anything it does not have goes back to its default, and Spotify restarts.", mod];
-    showAlert(@"Import settings?", message, [UIAlertAction actionWithTitle:@"Import and restart" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+    NSString *message = [NSString stringWithFormat:SGL(@"Your settings are replaced by the file's, exported from version %@. Anything it does not have goes back to its default, and Spotify restarts."), mod];
+    showAlert(SGL(@"Import settings?"), message, [UIAlertAction actionWithTitle:SGL(@"Import and restart") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         importSettings(settings);
     }]);
 }

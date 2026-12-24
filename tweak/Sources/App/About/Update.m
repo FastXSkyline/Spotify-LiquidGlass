@@ -153,9 +153,15 @@ NSArray<SGUpdateChange *> *SGUpdateChangesIn(NSString *body) {
 // well as at the check, by GitHub's mark or, for a list stored before the mark was, by the "-" in the
 // version.
 NSArray<SGUpdateRelease *> *SGUpdateReleases(void) {
+    static NSArray *cachedStored;
+    static BOOL cachedBetas;
+    static NSArray<SGUpdateRelease *> *cachedReleases;
     NSArray *stored = [NSUserDefaults.standardUserDefaults arrayForKey:kReleases];
-    NSMutableArray<SGUpdateRelease *> *releases = [NSMutableArray array];
     BOOL betas = SGUpdateIncludesBetas();
+    if (cachedReleases && cachedBetas == betas && (cachedStored == stored || [cachedStored isEqualToArray:stored])) {
+        return cachedReleases;
+    }
+    NSMutableArray<SGUpdateRelease *> *releases = [NSMutableArray array];
     for (id entry in stored) {
         if (![entry isKindOfClass:NSDictionary.class]) continue;
         NSString *version = stringOr(entry[@"version"], nil);
@@ -170,7 +176,10 @@ NSArray<SGUpdateRelease *> *SGUpdateReleases(void) {
         release.changes = SGUpdateChangesIn(stringOr(entry[@"notes"], @""));
         [releases addObject:release];
     }
-    return releases;
+    cachedStored = stored;
+    cachedBetas = betas;
+    cachedReleases = [releases copy];
+    return cachedReleases;
 }
 
 SGUpdateRelease *SGUpdateNewestRelease(void) {
@@ -190,14 +199,12 @@ NSString *SGUpdateVersion(void) {
     return SGUpdateIsNewer(newest) ? newest : nil;
 }
 
-// What the Updates row shows on the right; the page's own ticker reads it while the page is open,
-// so the async check lands in the cell without anything having to be told about it.
 NSString *SGUpdateStatus(void) {
     if (!SGUpdateURL) return @"off";
     if (sg_running) return @"checking…";
     if (sg_failure) return sg_failure;
     NSString *latest = SGUpdateVersion();
-    if (latest) return [latest stringByAppendingString:@" is out"];
+    if (latest) return [NSString stringWithFormat:SGL(@"%@ is out"), latest];
     if (SGUpdateChecked()) return @"up to date";
     return @"not checked";
 }
@@ -235,32 +242,31 @@ NSArray<NSDictionary *> *SGUpdateReleasesFrom(NSData *data) {
     return entries.count > kKept ? [entries subarrayWithRange:NSMakeRange(0, kKept)] : entries;
 }
 
-static void ask(NSString *url, NSData *body, void (^done)(NSArray<NSDictionary *> *releases, NSInteger status, NSError *error)) {
+static void ask(NSString *url, void (^done)(NSArray<NSDictionary *> *releases, NSInteger status, NSError *error)) {
     NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
     configuration.timeoutIntervalForRequest = 10;
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]
                                                            cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                        timeoutInterval:10];
     [request setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
-    if (body) {
-        request.HTTPMethod = @"POST";
-        request.HTTPBody = body;
-        [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    }
-    NSURLSessionDataTask *task = [[NSURLSession sessionWithConfiguration:configuration]
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:configuration];
+    NSURLSessionDataTask *task = [session
         dataTaskWithRequest:request
           completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         done(status == 200 ? SGUpdateReleasesFrom(data) : nil, status, error);
     }];
     [task resume];
+    [session finishTasksAndInvalidate];
 }
 
 void SGCheckForUpdate(BOOL force) {
     NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
     NSTimeInterval last = [store doubleForKey:kChecked];
     if (!SGUpdateURL || sg_running) return;
-    if (!force && last > 0 && NSDate.date.timeIntervalSince1970 - last < kInterval) return;
+    // A last check in the future is from before the clock was set back, and says nothing about how long ago it was.
+    NSTimeInterval since = NSDate.date.timeIntervalSince1970 - last;
+    if (!force && since >= 0 && since < kInterval) return;
 
     sg_running = YES;
     sg_failure = nil;
@@ -272,7 +278,7 @@ void SGCheckForUpdate(BOOL force) {
                 // carrier NAT can be told to wait, and that is worth reading apart from a dead network.
                 sg_failure = status == 403 || status == 429 ? @"asked too often" : @"check failed";
                 SGLog(@"update check failed: HTTP %ld, %@", (long)status,
-                      error.localizedDescription ?: @"no release in the reply");
+                      SGErrorCode(error) ?: @"no release in the reply");
             } else {
                 [store setObject:releases forKey:kReleases];
                 [store setDouble:NSDate.date.timeIntervalSince1970 forKey:kChecked];
@@ -281,5 +287,5 @@ void SGCheckForUpdate(BOOL force) {
             [NSNotificationCenter.defaultCenter postNotificationName:SGUpdateCheckedNotification object:nil];
         });
     };
-    ask(SGUpdateURL, nil, finish);
+    ask(SGUpdateURL, finish);
 }

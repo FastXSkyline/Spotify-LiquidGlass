@@ -5,6 +5,7 @@
 //                      cards stay unless switched off; video and playlist previews and the song suggestions
 //                      stay only when switched on; episode cards and any new kind collapse. The DJ loses its
 //                      heading, and the flags the redesign forces on Home
+//     HomePreviews.m   whether the preview cards are taken out of the feed before Spotify builds them
 //     HomeShelves.m    a shelf's identity from its heading, the shelves seen lately and which are hidden
 //     HomeFeed.swift   every section's shelf identity from Spotify's model of the feed, built or not
 //     HomeSettings.m   the Home page of Mod Settings: Top picks, what stays on Home, one switch per shelf
@@ -30,18 +31,26 @@
 BOOL SGRHomeLook(void);
 // Legacy tab navigation invalidates a pending Home filter menu tap.
 void SGRHomeLegacyResetFilterSelection(void);
+// Whether the page around `view` shows the Following feed, which keeps every section (HomeSections.x).
+BOOL SGRHomeFollowingFeed(UIView *view);
 // Top picks (HomeTopPicks.x): the shelf nearest the top drawn large above the shortcuts. On until switched off.
 #define SGRKeyHomeTopPicks @"spotifyglass.redesign.home.topPicks"
 // The shelf Top picks draws, by its identity (SGRHomeShelfIdentity); unset, the first shelf.
 #define SGRKeyHomeTopPicksFrom @"spotifyglass.redesign.home.topPicksFrom"
 // The footer of a large card in its cover's color. On until switched off; off, the footer is the plain surface.
 #define SGRKeyHomeTopPicksColour @"spotifyglass.redesign.home.topPicksColour"
+// The page's color behind the title (HomeHeader.x) is the playing song's cover, whenever a track is in the player,
+// whichever shelves Home has. Needs the Home look (SGRHomeLook). Off until switched on; read at launch.
+#define SGRKeyHomePlayingColour @"spotifyglass.redesign.home.playingColor"
 // Top picks keeps Spotify's heading over its cards (drawn at the size of the other shelves' headings, HomeHeadings.x)
 // when set; unset, the heading and the band it takes go. Read at launch.
 #define SGRKeyHomeTopPicksHeading @"spotifyglass.redesign.home.topPicksHeading"
 // The title row stays where it is as the feed scrolls under it, over the feed's hard top edge shaped to the row
 // (HomeHeader.x), rather than rising and fading away. Off until switched on; read at launch.
 #define SGRKeyHomeKeepTitle @"spotifyglass.redesign.home.keepTitle"
+// The shortcut tiles are clear Liquid Glass when set, with no fill or cover color (HomeTiles.m). Needs the Home look.
+// Off until switched on; read at launch.
+#define SGRKeyHomeGlassTiles @"spotifyglass.redesign.home.glassTiles"
 // Parts of Home hidden when set (HomeSections.x): the shortcuts grid and the DJ.
 #define SGRKeyHomeHideShortcuts @"spotifyglass.redesign.home.hide.shortcuts"
 #define SGRKeyHomeHideDJ @"spotifyglass.redesign.home.hide.dj"
@@ -84,7 +93,8 @@ void SGRHomeStyleTile(UIView *tile);
 // tile's surface and rim otherwise.
 void SGRHomeUnstyleTile(UIView *button);
 // A tile's corner radius: 14, measured off the reference's 48pt pills (41px at 3px/pt), continuous.
-extern const CGFloat SGRHomeTileRadius;
+extern CGFloat SGRHomeTileRadius;   // a look with square tiles takes it to 0 at launch (Theme/LookPages.x)
+extern CGFloat SGRHomeCardRadius;   // Top picks' cards', the same way
 
 // The surface color a cover gives a tile or a card (Kit/SGRPalette.h, +tintForImage:), kept by the image while it
 // lives: from the cache at once, else worked out off the main thread. nil when the image has no bitmap to read.
@@ -94,6 +104,7 @@ void SGRHomeTintForCover(UIImage *image, void (^completion)(UIColor *color));
 // Styles a shelf card (id=Components.UI.HomeCard) drawn large by Top picks (HomeTopPicks.x): a footer in the
 // cover's color under the cover. NO, and the card left as Spotify's, for one at Spotify's own size.
 BOOL SGRHomeStyleLargeCard(UIView *card);
+UIImageView *SGRHomeLargeCardCover(UIView *card);   // what it draws the cover with; nil for a card at Spotify's own size
 
 // Whether `view` is in the shelf Top picks draws large (HomeTopPicks.x), whose heading goes unless Show Top picks
 // heading is on (HomeHeadings.x).

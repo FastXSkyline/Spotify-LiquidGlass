@@ -1,4 +1,3 @@
-// PlayerState.h names the hooks and why they are the ones.
 #import "Core/SGCore.h"
 #import "PlayerState.h"
 
@@ -69,6 +68,10 @@ static void publish(SPTPlayerState *state) {
     sg_stateContext = context;
     sg_stateBits = bits;
     for (id<SGPlayerStateObserver> observer in sg_stateObservers.allObjects) [observer playerStateDidChange:state];
+}
+
+void SGReportPlayerStateAgain(void) {
+    if (sg_playerState) publish(sg_playerState);
 }
 
 static void report(id state, BOOL platform) {

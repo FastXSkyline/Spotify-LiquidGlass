@@ -21,6 +21,12 @@ UIColor *SGRAccentColor(void) { return nil; }
 // SGRRepaint.x, the layer hooks that keep a glassed sheet clear of Spotify's grey: the harness has no Spotify sheet.
 __weak UIView *sgr_sheetChromeRoot = nil;
 void SGRWatchSheetPaint(UIView *root) {}
+#import "Redesigned/Kit/SGRRepaint.h"
+#import "Redesigned/Kit/SGRRestyle.h"
+void SGRSetSheetPaintRoot(UIView *root) {}
+void SGRHoldClear(UIView *view) {}
+BOOL SGRSetTemporaryAlphaGuard(UIView *view, BOOL (^guard)(void)) { return NO; }
+BOOL SGRWatchLayout(UIView *view, void (^laidOut)(UIView *)) { return NO; }
 
 static const CGFloat kButton = 48;
 
@@ -79,7 +85,6 @@ static UIView *mockButton(NSString *symbol) {
             static char keys[3][4];
             UIView *shape = SGRGlassInside(button, &keys[way][i], SGRGlassCircleSize);
             if (way == 1) {
-                // Pushed back by depth while sitting last in the subviews, the way it used to be.
                 shape.layer.zPosition = -1;
                 [button addSubview:shape];
             } else if (way == 2) {

@@ -8,7 +8,6 @@
 
 static UIImage *SGDJCover;
 static NSHashTable<UIView *> *SGDJHolders;
-static NSInteger const SGDJCoverTag = 0x444a43;
 static char SGDJOverlayKey;
 static char SGDJRegisteredHolderKey;
 static NSString *SGDJCoverPath(void) {
@@ -17,6 +16,7 @@ static NSString *SGDJCoverPath(void) {
 }
 static void SGDJDraw(UIView *holder);
 static NSDate *SGDJAsked;
+static BOOL SGDJDiskLoading, SGDJDiskChecked;
 // The DJ's own 9.1.90 card supplies this public cover URL (DJQueue's recorded image_url).
 // It fills a fresh cache without visiting Library or borrowing artwork from reused cells.
 static void SGDJLoad(void) {
@@ -38,6 +38,26 @@ static void SGDJLoad(void) {
             for (UIView *holder in SGDJHolders.allObjects) SGDJDraw(holder);
         });
     }] resume];
+}
+// The cover kept from another launch, read and decoded off the main thread; without one it is fetched.
+static void SGDJLoadFromDiskOrNetwork(void) {
+    if (SGDJDiskLoading) return;
+    if (SGDJDiskChecked) { SGDJLoad(); return; }
+    SGDJDiskLoading = YES;
+    NSString *path = SGDJCoverPath();
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        UIImage *disk = [[UIImage imageWithContentsOfFile:path] imageByPreparingForDisplay];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SGDJDiskLoading = NO;
+            SGDJDiskChecked = YES;
+            if (!disk) {
+                SGDJLoad();
+                return;
+            }
+            SGDJCover = disk;
+            for (UIView *holder in SGDJHolders.allObjects) SGDJDraw(holder);
+        });
+    });
 }
 static void SGDJDraw(UIView *holder) {
     UIView *row = SGDJArtworkEnclosingCard(holder);
@@ -66,15 +86,13 @@ static void SGDJDraw(UIView *holder) {
         [SGDJHolders addObject:holder];
         objc_setAssociatedObject(holder, &SGDJRegisteredHolderKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (!SGDJCover) SGDJCover = [UIImage imageWithContentsOfFile:SGDJCoverPath()];
     if (!SGDJCover) {
-        SGDJLoad();
+        SGDJLoadFromDiskOrNetwork();
 
         return;
     }
     if (!overlay) {
         overlay = [UIImageView new];
-        overlay.tag = SGDJCoverTag;
         overlay.accessibilityIdentifier = @"SG.DJArtwork";
         overlay.userInteractionEnabled = NO;
         overlay.accessibilityElementsHidden = YES;
@@ -83,8 +101,6 @@ static void SGDJDraw(UIView *holder) {
         overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         objc_setAssociatedObject(holder, &SGDJOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // Avoid triggering repeated UIKit layout/compositing for unchanged artwork.
-    // The same overlay object is reused while its Spotify holder remains a DJ card.
     if (overlay.superview != holder) [holder addSubview:overlay];
     if (!CGRectEqualToRect(overlay.frame, holder.bounds)) overlay.frame = holder.bounds;
     if (overlay.image != SGDJCover) overlay.image = SGDJCover;
@@ -99,7 +115,7 @@ static void SGDJDraw(UIView *holder) {
 %hook SGDJCardImage
 - (void)didMoveToWindow {
     %orig;
-    SGDJDraw((UIView *)self);
+    if (((UIView *)self).window) SGDJDraw((UIView *)self);
 }
 - (void)layoutSubviews {
     %orig;

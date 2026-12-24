@@ -18,9 +18,12 @@ static const struct { __unsafe_unretained NSString *marker, *key; } cards[] = {
     {@"CreatorBiography", SGHideAboutArtist},
     {@"VideoRecommendations", SGHideRelatedVideos},
     {@"SongDNA_", SGHideSongDNA},
+    // 9.2.10 renamed this module and the credits one below.
+    {@"SongDNAElements_NPVCardElementKit", SGHideSongDNA},
     {@"LiveEvents_", SGHideLiveEvents},
     {@"WatchFeed_", SGHideExploreArtist},
     {@"Creator_Credits", SGHideCredits},
+    {@"CreatorElements_CreditsElementAPI", SGHideCredits},
     {@"Merch_", SGHideMerch},
     {@"RelatedContentRecommendations", SGHideRecommendations},
 };
@@ -59,11 +62,7 @@ static NSString *switchedCardIn(UIView *cell) {
 // An ad among the cards (a sponsored playlist's "Advertisement" card, 9.1.78): built of Encore's own views, it is
 // told apart only by its identifiers, Components.UI.Ads.FullbleedDisplayAd and the like. Hide ads drops it.
 static BOOL holdsAd(UIView *cell) {
-    __block BOOL found = NO;
-    SGForEachView(cell, ^(UIView *v) {
-        if (!found && [v.accessibilityIdentifier hasPrefix:@"Components.UI.Ads."]) found = YES;
-    });
-    return found;
+    return SGFirstView(cell, ^BOOL(UIView *v) { return [v.accessibilityIdentifier hasPrefix:@"Components.UI.Ads."]; }) != nil;
 }
 
 static NSString *hiddenKeyFor(UICollectionViewCell *cell) {

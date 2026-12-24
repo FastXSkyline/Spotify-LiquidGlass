@@ -1,6 +1,6 @@
 // Internal implementation of DJ Queue, compiled through DJQueue.x.
 // Kept in one translation unit while the Spotify Logos hooks share session state.
-static BOOL sAdvancing, sOwnQueueCommand;
+static BOOL sAdvancing;
 
 static id skipForward(SPTPlayerTrack *to) {
     // Log our own targeted skips so a fast succession of player.state events
@@ -240,10 +240,6 @@ static id queueInCore(SPTPlayerTrack *track) {
 // Puts the user's next in the core's queue before the track playing ends, or takes out the one put there that is not the
 // next any more. Nothing is queued when the core comes to the user's next anyway (its voice then plays), on a voice, or for
 // a track dragged in from the hand-queued ones (that one is put first when its turn comes).
-// The DJ track a skip of ours was last sent to, and when: if the core plays a copy of it from its queue instead (one put
-// in before a launch), the copy is that track, not one queued by hand.
-static SPTPlayerTrack *sSkipTarget;
-static NSDate *sSkipAt;
 static id landAtSegmentEnd(SPTPlayerTrack *play);
 static SPTPlayerTrack *playedAfter(SPTPlayerTrack *current);
 static BOOL segmentSpent(SPTPlayerState *state);
@@ -421,8 +417,6 @@ static id advanceTo(SPTPlayerTrack *target, BOOL voiceFirst) {
         id landed = landAtSegmentEnd(target);
         if (landed) return landed;
     }
-    sSkipTarget = target;
-    sSkipAt = [NSDate date];
     if (next && !aheadThere && [baseUID(next.UID) isEqualToString:baseUID(target.UID)]) {
         // A copy put in ahead is not wanted when the core goes to the track itself.
         if (sAheadQueued) {
@@ -694,6 +688,7 @@ static void leaveDJ(void) {
     sCardAvatar = nil;
     sCardAvatarURL = nil;
     sCardTitle = nil;
+    forgetOrder();
     // These are session-scoped, not playlist-scoped. A later DJ run may reuse
     // the same context URI and songs but must not inherit their old identities.
     [sHidden removeAllObjects];
@@ -709,7 +704,6 @@ static void leaveDJ(void) {
     sPlayedContext = nil;
     for (UIView *view in sAvatarViews.allObjects) [view removeFromSuperview];
     [sAvatarViews removeAllObjects];
-    forgetOrder();
     SGLog(@"queue: out of the DJ's session, the queue is Spotify's");
 }
 
@@ -759,6 +753,7 @@ static BOOL lineUpTheFutureFor(id reader, id player, id queue, id *forward) {
     // none of the DJ's, and what was kept stands. A list that does not go on from the kept one is the DJ's new.
     NSMutableArray<SPTPlayerTrack *> *ahead = [future mutableCopy];
     if (![state.contextURI isEqual:sAheadContext]) {
+        forgetOrder();
         [sHidden removeAllObjects];
         [sSkipped removeAllObjects];
         [sCarded removeAllObjects];
@@ -766,7 +761,6 @@ static BOOL lineUpTheFutureFor(id reader, id player, id queue, id *forward) {
         [sCardTracks removeAllObjects];
         [sVoiced removeAllObjects];
         [sPlayedBefore removeAllObjects];
-        forgetOrder();
     }
     if ([state.contextURI isEqual:sAheadContext]) {
         if (!future.count) {

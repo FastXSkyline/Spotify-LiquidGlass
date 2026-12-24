@@ -7,27 +7,50 @@ on:
         description: "Direct link to a decrypted Spotify IPA"
         required: true
         type: string
+      pixie:
+        description: "Build in Pixie, the download manager (see docs/pixie.md)"
+        default: false
+        type: boolean
+      clover:
+        description: "Build in Clover, shader effects for the player and lyrics (see docs/clover.md)"
+        default: false
+        type: boolean
+      eevee_icons:
+        description: "Add EeveeSpotify's app icons (see docs/eevee-icons.md)"
+        default: false
+        type: boolean
+      safari_links:
+        description: "Open Spotify links from Safari in the app; uses one more App ID (see docs/safari-links.md)"
+        default: false
+        type: boolean
       upload_method:
         description: "Where to put the result"
         default: artifacts
         type: choice
         options: [artifacts, filebin, both]
 
+permissions:
+  contents: read
+
 env:
   THEOS: ${{ github.workspace }}/theos
 
 jobs:
   build:
+
     # Apple Silicon; do not install Homebrew LLVM (Xcode already ships libclang).
     runs-on: macos-26
     timeout-minutes: 120
+
+
     steps:
       - uses: actions/checkout@v5
         with:
           ref: feat/spotiflac-downloader-integration
           submodules: recursive
 
-      - uses: levibostian/action-hide-sensitive-inputs@v1
+      - uses: levibostian/action-hide-sensitive-inputs@39cfbde19b3251728d2357dd0648172d1202c1ee # v1
+
 
       - name: Download and validate Spotify IPA
         timeout-minutes: 15
@@ -57,12 +80,15 @@ jobs:
           echo "Spotify IPA archive validated."
 
       - uses: maxim-lobanov/setup-xcode@v1
+
         with:
           xcode-version: '26.6'
 
+      # Pinned with release.yml's and checks.yml's, and bumped in all three on purpose.
       - uses: actions/checkout@v5
         with:
           repository: theos/theos
+          ref: cdc3404953920f96877a4701ed083f64616d7d4c
           path: theos
           submodules: recursive
 
@@ -124,20 +150,31 @@ jobs:
           SG_SPOTIFLAC_PREBUILT: "1"
         run: make release
 
-      - uses: actions/upload-artifact@v5
-        if: inputs.upload_method != 'filebin'
-        with:
-          name: vitrine.ipa
-          path: out/*.ipa
-          if-no-files-found: error
+          brew install make
+          python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git@740d3716dcd98c20c000f12cdb88f1f0b2a533a4
+          # cyan brings an ldid for each kind of Mac. Homebrew's is compiled on an Intel one, OpenSSL with it, for half an hour.
+          ln -s "$(python3 -c 'import cyan; print(cyan.__path__[0])')/tools/Darwin/$(uname -m)/ldid" /usr/local/bin/ldid
+          command -v ldid
+          command -v lzma
 
-      - name: Upload to filebin.net
-        if: inputs.upload_method != 'artifacts'
+      # Inputs reach the shell through the environment, never pasted into the script, so a link cannot run code.
+      - name: Download IPA
+        env:
+          IPA_URL: ${{ inputs.ipa_url }}
         run: |
-          BIN="vitrine-${{ github.run_id }}"
-          echo "### filebin.net download" >> "$GITHUB_STEP_SUMMARY"
-          for f in out/*.ipa; do
-            curl -fsS -X POST -H "Content-Type: application/octet-stream" --data-binary "@$f" "https://filebin.net/$BIN/$(basename "$f")" >/dev/null
-            echo "- https://filebin.net/$BIN/$(basename "$f")" >> "$GITHUB_STEP_SUMMARY"
-          done
-          echo "- _filebin deletes bins after a few days of inactivity, download promptly._" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p ipa
+          curl -fsSL "$IPA_URL" -o ipa/spotify.ipa
+          case "$(file --mime-type -b ipa/spotify.ipa)" in application/zip|application/x-ios-app) ;; *) echo "::error::Not an IPA"; exit 1 ;; esac
+
+      # The runner comes with Rust, without its iOS target.
+      - name: Add Rust's iOS target
+        if: inputs.clover
+        run: rustup target add aarch64-apple-ios
+
+      - env:
+          PIXIE: ${{ inputs.pixie && '1' || '0' }}
+          CLOVER: ${{ inputs.clover && '1' || '0' }}
+          EEVEE_ICONS: ${{ inputs.eevee_icons && '1' || '0' }}
+          SAFARI_LINKS: ${{ inputs.safari_links && '1' || '0' }}
+        run: make release PIXIE="$PIXIE" CLOVER="$CLOVER" EEVEE_ICONS="$EEVEE_ICONS" SAFARI_LINKS="$SAFARI_LINKS"
+

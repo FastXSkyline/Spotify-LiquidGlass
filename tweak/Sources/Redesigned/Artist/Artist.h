@@ -9,13 +9,12 @@
 //     ArtistField.x     the photo's field behind the whole page, the page kept clear on it, the tab strip
 //                       gone (the Music list is the page), the flags the screen forces
 //     ArtistHeader.x    the header: the photo full bleed dissolving into the field, and the Kit's
-//                       SGRHeaderInfo over it -- the name, the listeners, shuffle, a white Play and Follow
+//                       SGRHeaderInfo over it -- the name, the listeners, About, a round white Play and Follow
 //     ArtistSections.x  the sections the Music list carries that are not the artist's music: its videos, and
 //                       the Artist pick, the Release Countdown and About when asked
 //     ArtistFollow.x    whether the artist is followed, from Spotify's collection, for Follow's glyph
 //     ArtistSettings.m  the Artists page of Mod Settings: the switches below
 //
-// Every hook installs only while Redesigned UI is on (SGRedesignedUI); the native look's do not then.
 // Threading: main thread only.
 #import <UIKit/UIKit.h>
 
@@ -46,6 +45,14 @@ void SGRArtistSetArtwork(UIView *view, UIImage *image);
 // the answer; NO until then. The first call subscribes for the page's lifetime, and `changed` runs on the
 // main thread whenever the answer changes.
 BOOL SGRArtistFollowing(UIView *page, NSString *moreIdentifier, BOOL *following, void (^changed)(void));
+
+// The artist the page is for (spotify:artist:<id>), from its controller or the header's ⋯ identifier; nil until known.
+NSURL *SGRArtistURI(UIView *page, NSString *moreIdentifier);
+// ArtistFollow.x. Whether the player is playing, not paused, in this artist's context.
+BOOL SGRArtistPlaying(UIView *page, NSString *moreIdentifier);
+// ArtistFollow.x. The page's artist id (the base-62 part of its spotify:artist: URI), nil when it has none or one
+// that is not letters and digits.
+NSString *SGRArtistID(UIView *page, NSString *moreIdentifier);
 
 // ArtistAbout.x: the About card in `cell` on glass, its gray and its Follow button's ring gone. Cheap on a cell that
 // is not About's.

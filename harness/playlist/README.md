@@ -9,7 +9,7 @@ on the Mac without the phone.
     xcrun simctl launch booted com.vojta.playlistharness
     xcrun simctl io booted screenshot shot.png
 
-`build.sh` runs `logos.pl -c generator=internal` over the three `.x` files and links them with the
+`build.sh` runs `logos.pl -c generator=internal` over the five `.x` files and links them with the
 real `Core/` and `Redesigned/Kit/` sources; `stubs.m` stands in for the two hook files the harness
 does not compile (`SGRAccent.x`, `SGRRepaint.x`).
 
@@ -26,19 +26,18 @@ Back at rest the hero must be the height it had at 4 s: a hero that kept its pul
 
 What it does not cover: the real element framework's autolayout, and the flags `PlaylistField.x` forces.
 
-`other` on the launch line makes it someone else's playlist (save on Play's right instead of download, and a
+`other` on the launch line makes it someone else's playlist (with both Add and Download, and a
 description with an HTML entity); the header controller's view model is mocked from the device's values (2026-09-18).
 
 `other late` opens it with no save in the row, the way a first open has it, and adds save at 2.5 s as an arranged
-subview of HeaderActionsRow, which lays out nothing above the row. At 3 s the log says what the row shows on Play's
-right: "Like" once `PlaylistHeader.x` watches the row, "Download" before it did (issue #19). The scripted states
-from 4 s on lay the header out and would hide the difference, so read it before then.
+subview of HeaderActionsRow, which lays out nothing above the row. At 3 s the log says which library action `PlaylistHeader.x` shows — Add, Download, or Like;
+the expected value is "Like" (the playlist is unsaved at this point). The scripted states from 4 s on lay the header out and change
+which action is shown, so check the log before then.
 
-`other saved` gives save the Encore object behind it (`../download-mock.h`), so the redesign can read whether the
-playlist is saved, and plays save turning into download. Each change is heard through the header controller's
-`-update`, with nothing laid out, as on the phone. The log reads, on Play's right: "Save to Your Library" at 2 s,
-"Download" once saved, "Save to Your Library" once removed, and "Remove from Your Library" (save's checkmark) when
-it is saved again with Spotify's download button disabled, as for an account that cannot download.
+`other saved` verifies separate Add and Download controls, one native action per tap, and no action after
+Spotify disables its own download button. It also verifies that Add follows the saved state and remains
+available when the header returns to its full layout (shuffle, Play, library controls in a row). Add
+`plain-download` to run the same checks with a button whose download state is unavailable.
 
 `mix` on the launch line builds a playlist Spotify makes (Indie Rock Mix), from `trees/continuous/4.txt`
 (2026-09-20): no cover square anywhere, and in its place a `HeaderFullbleedCentralView` holding the picture,
@@ -46,9 +45,24 @@ the fade under it and Spotify's own 45pt title. Before any other pass it runs th
 where the block has no width yet and that view is the only child of the layout wide enough to be taken for
 it — which is what used to conceal the picture for good and leave the hero black.
 
-`liked` on the launch line (`xcrun simctl launch booted com.vojta.playlistharness liked`) builds Liked Songs
-instead, from `trees/continuous/1.txt` (2026-09-18): no cover, a 238pt header, the count in a stack of its own,
-the play button 80x48, and `LiquidGlass.gradientContainer`, which it fades in at 3 s as a scroll does.
+`liked` on the launch line builds the Liked Songs page in place of a playlist, from `trees/continuous/1.txt`
+(2026-09-18), and runs none of the scripted states above. Spotify's page has no cover there: a 238pt header, the song
+count in a stack of its own, the play button 80x48, and `LiquidGlass.gradientContainer`, which the mock fades in at 3 s as a
+scroll does. The redesign adds a cover, so the mock's header is taller by the room `PlaylistLiked.x` asks for. In
+the app that cover is by default the Liked Songs picture from Spotify's image server. The harness blocks every request,
+so it always shows the gradient and heart that the redesign draws until the picture has come.
+
+With `liked`, `-spotifyglass.redesign.liked.colors <n>` picks the cover's colors: 0 Spotify (the default), 1 Sunset, 2 Ocean,
+3 Forest, 4 Berry, 5 Graphite, 6 from the accent color. With 6, `-spotifyglass.redesign.accent <n>` sets the accent, as
+the decimal value of its RRGGBB hex. For a yellow accent, #FFD60A:
+
+    xcrun simctl launch booted com.vojta.playlistharness liked -spotifyglass.redesign.liked.colors 6 -spotifyglass.redesign.accent 16766474
+
+`liked change` opens on Spotify's colors and picks Ocean at 8 s. The cover, the page's color and the Play button's
+glyph and label must all turn blue while the page stays open.
+
+`settings` on the launch line shows the redesign's Library page of Mod Settings. Its Liked
+Songs colors row has a card for each of the seven choices, more than fit, so the row scrolls sideways.
 
 `download` on the launch line plays the download button's states instead of the header's (issue #65), from
 `../download-mock.h`: Spotify's button drawn by Lottie with no image view, its state in its accessibility

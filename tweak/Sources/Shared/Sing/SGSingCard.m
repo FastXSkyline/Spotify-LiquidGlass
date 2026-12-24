@@ -11,7 +11,7 @@
 // lie flat. Under Reduce Motion they do not scroll: they are redrawn in place every two seconds.
 //
 // Reading the lines is how Sing knows the page shows ("the lines" in its log are these two, not the lyrics' lines):
-// at As sung with Spatial voice off, where Sing otherwise rests, it separates the playing song while they are read,
+// at As sung with nothing on the stage, where Sing otherwise rests, it separates the playing song while they are read,
 // so the lines move and the slider and the three stops are heard at once, and rests again a second after the last
 // read. The timer stops with the page off screen (popped, or covered by another page) and while Spotify is in the
 // background. At any other level Sing separates whether the page shows or not. Every other gate
@@ -72,7 +72,7 @@ static CGFloat height(float rms) {
     self.clipsToBounds = YES;
     _feedback = [UISelectionFeedbackGenerator new];
     self.isAccessibilityElement = YES;
-    self.accessibilityLabel = @"Vocals";
+    self.accessibilityLabel = SGL(@"Vocals");
     self.accessibilityTraits = UIAccessibilityTraitAdjustable;
     return self;
 }
@@ -228,7 +228,7 @@ static CGFloat height(float rms) {
     [_column addTarget:self action:@selector(levelMoved) forControlEvents:UIControlEventValueChanged];
     [_card addSubview:_column];
 
-    _stops = [[UISegmentedControl alloc] initWithItems:@[@"Sing along", @"Original", @"Vocals only"]];
+    _stops = [[UISegmentedControl alloc] initWithItems:@[SGL(@"Sing along"), SGL(@"Original"), SGL(@"Vocals only")]];
     [_stops addTarget:self action:@selector(stopPicked) forControlEvents:UIControlEventValueChanged];
     [self addSubview:_stops];
 
@@ -252,18 +252,20 @@ static CGFloat height(float rms) {
 }
 
 - (CGSize)sizeThatFits:(CGSize)size {
-    CGFloat stops = MAX(36, [_stops sizeThatFits:CGSizeMake(size.width, 0)].height);
+    UIEdgeInsets sides = SGPageColumnSides(self);
+    CGFloat stops = MAX(36, [_stops sizeThatFits:CGSizeMake(size.width - sides.left - sides.right, 0)].height);
     CGFloat text = _title.font.lineHeight + _artist.font.lineHeight + _state.font.lineHeight;
     return CGSizeMake(size.width, 12 + MAX(kCardHeight, text + 168) + 12 + stops + 8);
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat width = self.bounds.size.width, side = 16;
+    UIEdgeInsets sides = SGPageColumnSides(self);
+    CGFloat width = self.bounds.size.width - sides.left - sides.right, side = 16;
     CGFloat stopsHeight = MAX(36, [_stops sizeThatFits:CGSizeMake(width, 0)].height);
     CGFloat cardHeight = self.bounds.size.height - 12 - 12 - stopsHeight - 8;
-    _card.frame = CGRectMake(side, 12, width - 2 * side, cardHeight);
-    _stops.frame = CGRectMake(side, CGRectGetMaxY(_card.frame) + 12, width - 2 * side, stopsHeight);
+    _card.frame = CGRectMake(sides.left + side, 12, width - 2 * side, cardHeight);
+    _stops.frame = CGRectMake(sides.left + side, CGRectGetMaxY(_card.frame) + 12, width - 2 * side, stopsHeight);
     CGFloat inner = _card.bounds.size.width, textWidth = inner - 2 * kInset - kColumn - 12;
     _column.frame = CGRectMake(inner - kInset - kColumn, kInset, kColumn, cardHeight - 2 * kInset);
     CGFloat y = kInset + 2;
@@ -293,8 +295,8 @@ static CGFloat height(float rms) {
 - (void)startTimer {
     if (_timer || !self.window) return;
     __weak typeof(self) weakSelf = self;
-    // In the common modes, so the lines go on while the page is scrolled.
     _timer = [NSTimer timerWithTimeInterval:kPoll repeats:YES block:^(NSTimer *timer) { [weakSelf tick]; }];
+    _timer.tolerance = kPoll / 10;
     [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
 }
 
@@ -307,20 +309,19 @@ static CGFloat height(float rms) {
 
 - (void)refresh {
     SPTPlayerState *player = SGPlayerState();
-    // The track's words read again only when the player has another track (or none).
     if (!_shown || player.track != _track) {
         _track = player.track;
         _shown = SGShownTrackNow();
     }
-    NSString *title = _shown.title ?: @"Not Playing";
-    NSString *artist = _shown ? _shown.artist ?: @"" : @"Play a song to hear Karaoke";
+    NSString *title = _shown.title ?: SGL(@"Not Playing");
+    NSString *artist = _shown ? _shown.artist ?: @"" : SGL(@"Play a song to hear Karaoke");
     _title.text = title;
     _artist.text = artist;
     SGSingState state = SGSingCurrentState();
     NSString *words = SGSingStatusText();
     float stored = SGSingLevel();
     if (state == SGSingStateSinging) {
-        words = stored > 0.001 && stored < 0.999 ? [NSString stringWithFormat:@"%@ · vocals at %@", words, SGSingLevelText(stored)]
+        words = stored > 0.001 && stored < 0.999 ? [NSString stringWithFormat:SGL(@"%@ · vocals at %@"), words, SGSingLevelText(stored)]
                                                  : [NSString stringWithFormat:@"%@ · %@", words, SGSingLevelText(stored)];
     }
     if (SGSingStatusDetail()) words = [words stringByAppendingString:@"  ⓘ"];
@@ -328,14 +329,14 @@ static CGFloat height(float rms) {
     _state.textColor = state == SGSingStateSinging ? SGGreen() : state == SGSingStateFailed || state == SGSingStateHot ? UIColor.systemOrangeColor : SGGrey();
 
     BOOL playing = player && !player.isPaused;
-    UIImage *glyph = [UIImage systemImageNamed:playing ? @"pause.fill" : @"play.fill"
-                             withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightBold]];
     if (![_play imageForState:UIControlStateNormal] || _play.tag != playing) {
         _play.tag = playing;
+        UIImage *glyph = [UIImage systemImageNamed:playing ? @"pause.fill" : @"play.fill"
+                                 withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightBold]];
         [_play setImage:glyph forState:UIControlStateNormal];
     }
     _play.enabled = player != nil;
-    _play.accessibilityLabel = playing ? @"Pause" : @"Play";
+    _play.accessibilityLabel = SGL(playing ? @"Pause" : @"Play");
 
     if (!_column.tracking) _column.level = SGSingLevel();
     float level = _column.level;
@@ -343,8 +344,8 @@ static CGFloat height(float rms) {
     if (_stops.selectedSegmentIndex != stop) _stops.selectedSegmentIndex = stop;
 
     _song.accessibilityLabel = _shown.artist.length ? [NSString stringWithFormat:@"%@, %@", title, artist] : title;
-    _song.accessibilityValue = [NSString stringWithFormat:@"Karaoke: %@. Vocals: %@", SGSingStatusText(), SGSingLevelText(level)];
-    _song.accessibilityHint = SGSingStatusDetail() ? @"Double-tap for more about Karaoke's state." : nil;
+    _song.accessibilityValue = [NSString stringWithFormat:SGL(@"Karaoke: %@. Vocals: %@"), SGSingStatusText(), SGSingLevelText(level)];
+    _song.accessibilityHint = SGSingStatusDetail() ? SGL(@"Double-tap for more about Karaoke's state.") : nil;
     _song.accessibilityTraits = SGSingStatusDetail() ? UIAccessibilityTraitButton : UIAccessibilityTraitStaticText;
     _song.accessibilityFrameInContainerSpace = CGRectMake(0, 0, CGRectGetMinX(_column.frame), CGRectGetMinY(_play.frame));
 }
@@ -461,14 +462,15 @@ static CGFloat height(float rms) {
 - (void)explainState {
     NSString *detail = SGSingStatusDetail();
     if (!detail) return;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Karaoke" message:detail preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Karaoke") message:detail preferredStyle:UIAlertControllerStyleAlert];
     if (SGSingCurrentState() == SGSingStateFailed) {
-        [alert addAction:[UIAlertAction actionWithTitle:@"Try again" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Try again") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             SGSetSingOn(NO);
             SGSetSingOn(YES);
         }]];
     }
-    [alert addAction:[UIAlertAction actionWithTitle:SGSingCurrentState() == SGSingStateFailed ? @"Cancel" : @"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(SGSingCurrentState() == SGSingStateFailed ? @"Cancel" : @"OK") style:UIAlertActionStyleCancel handler:nil]];
+    SGPresentDark(alert);
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 

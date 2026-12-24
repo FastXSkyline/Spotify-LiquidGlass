@@ -8,7 +8,9 @@
 // The file is named after the folder, not the name in brackets: the name can carry a target the folder
 // does not.
 #import "Core/SGLog.h"
+#import <stdatomic.h>
 #import "AudioEffects.h"
+#import "AudioEffectsApply.h"
 #import "AudioEffectsPresets.h"
 
 static NSString *const kResults = @"https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/";
@@ -78,7 +80,8 @@ static void fetchText(NSURL *url, void (^done)(NSString *text, NSString *error))
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         NSString *text = status == 200 && data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
         NSString *why = text ? nil : error ? error.localizedDescription : [NSString stringWithFormat:@"GitHub answered %ld", (long)status];
-        if (why) SGLog(@"autoeq: %@ failed (%@)", url.path, why);
+        // The path names the user's headphones, so it stays out of the log.
+        if (why) SGLog(@"autoeq: %@ failed (%@)", [url.pathExtension isEqualToString:@"md"] ? @"the list" : @"a headphone's file", why);
         done(text, why);
     }] resume];
 }
@@ -122,6 +125,18 @@ static NSDictionary<NSString *, NSDictionary *> *outputs(void) {
     return [value isKindOfClass:NSDictionary.class] ? value : @{};
 }
 
+// What is remembered for the output, or nil.
+static NSDictionary *entryOf(NSString *uid) {
+    id entry = uid ? outputs()[uid] : nil;
+    return [entry isKindOfClass:NSDictionary.class] ? entry : nil;
+}
+
+// A string of a stored dictionary, "" when it holds none.
+static NSString *stringIn(NSDictionary *stored, NSString *key) {
+    id value = stored[key];
+    return [value isKindOfClass:NSString.class] ? value : @"";
+}
+
 static void setOutput(NSString *uid, NSDictionary *entry) {
     NSMutableDictionary *all = [outputs() mutableCopy];
     all[uid] = entry;
@@ -151,9 +166,56 @@ static void takeOff(void) {
     SGDSPSetSwitch(SGKeyDSPGraphicEq, NO);
 }
 
+static NSDictionary *graphicEq(void) {
+    return @{@"nodes": SGDSPString(SGKeyDSPGraphicEqNodes) ?: @"", @"headphone": SGDSPString(SGKeyDSPGraphicEqHeadphone) ?: @"",
+             @"on": @(SGDSPSwitch(SGKeyDSPGraphicEq))};
+}
+
+static void setGraphicEq(NSDictionary *wanted) {
+    NSString *nodes = stringIn(wanted, @"nodes"), *headphone = stringIn(wanted, @"headphone");
+    id on = wanted[@"on"];
+    BOOL wantsOn = [on isKindOfClass:NSNumber.class] && [on boolValue];
+    if (![SGDSPString(SGKeyDSPGraphicEqNodes) isEqualToString:nodes]) SGDSPSetString(SGKeyDSPGraphicEqNodes, nodes);
+    if (![SGDSPString(SGKeyDSPGraphicEqHeadphone) isEqualToString:headphone]) SGDSPSetString(SGKeyDSPGraphicEqHeadphone, headphone);
+    if (SGDSPSwitch(SGKeyDSPGraphicEq) != wantsOn) SGDSPSetSwitch(SGKeyDSPGraphicEq, wantsOn);
+}
+
+// Keeps the user's own Graphic EQ while the text there now stands in for it. nil keeps nothing.
+static void keepOwn(NSDictionary *own) {
+    NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+    if (!own) {
+        [store removeObjectForKey:SGKeyDSPOutputOwn];
+        return;
+    }
+    NSMutableDictionary *kept = [own mutableCopy];
+    kept[@"left"] = SGDSPString(SGKeyDSPGraphicEqNodes) ?: @"";
+    [store setObject:kept forKey:SGKeyDSPOutputOwn];
+}
+
+// The user's own Graphic EQ that a correction replaced. nil when there is none, and once the text is another:
+// the user changed it since, so what is there now is theirs.
+static NSDictionary *keptOwn(void) {
+    id kept = [NSUserDefaults.standardUserDefaults objectForKey:SGKeyDSPOutputOwn];
+    if (![kept isKindOfClass:NSDictionary.class] || ![SGDSPString(SGKeyDSPGraphicEqNodes) isEqualToString:stringIn(kept, @"left")]) return nil;
+    NSMutableDictionary *own = [kept mutableCopy];
+    [own removeObjectForKey:@"left"];
+    return own;
+}
+
+// The Graphic EQ as the user has it without the correction that came on for an output.
+static NSDictionary *ownGraphicEq(void) {
+    NSDictionary *now = graphicEq();
+    if (!followed().length) return now;
+    NSDictionary *kept = keptOwn();
+    if (kept) return kept;
+    // The correction was picked before its output was remembered, so there is nothing to go back to: it goes off.
+    BOOL replaced = [NSUserDefaults.standardUserDefaults objectForKey:SGKeyDSPOutputOwn] != nil;
+    return !replaced && correctionInUse() ? @{@"nodes": now[@"nodes"], @"headphone": @"", @"on": @NO} : now;
+}
+
 // The output playing now remembers what the Graphic EQ plays, when it is remembered.
 static void rememberPick(void) {
-    if (!sg_outputUID.length || !outputs()[sg_outputUID]) return;
+    if (!entryOf(sg_outputUID)) return;
     BOOL on = correctionInUse();
     setOutput(sg_outputUID, @{@"name": sg_outputName ?: sg_outputUID, @"path": on ? SGDSPString(SGKeyDSPGraphicEqHeadphone) : @"",
                               @"nodes": on ? SGDSPString(SGKeyDSPGraphicEqNodes) : @""});
@@ -164,49 +226,163 @@ static void rememberPick(void) {
 BOOL SGAutoEqApplyText(NSString *path, NSString *text) {
     NSString *line = SGDSPGraphicEqLine(text);
     if (!line || !path.length) return NO;
+    NSDictionary *own = entryOf(sg_outputUID) ? ownGraphicEq() : nil;
     SGDSPSetString(SGKeyDSPGraphicEqNodes, line);
     SGDSPSetString(SGKeyDSPGraphicEqHeadphone, path);
     SGDSPSetSwitch(SGKeyDSPGraphicEq, YES);
+    keepOwn(own);
     // The correction is meant to be heard: the master switch, off until asked for, comes on with it.
     if (!SGDSPSwitch(SGKeyDSP)) SGDSPSetSwitch(SGKeyDSP, YES);
     rememberPick();
     return YES;
 }
 
-void SGAutoEqTakeOff(void) {
+// None on this output: the user's own Graphic EQ is back, and when that is a correction too it goes off, and is kept
+// for the outputs that remember nothing.
+static void applyNone(NSDictionary *own, BOOL fromPreset) {
+    // The curve of a preset loaded just now plays here, not the one from before it.
+    if (!fromPreset) setGraphicEq(own);
+    BOOL correction = correctionInUse();
     takeOff();
-    rememberPick();
+    keepOwn(correction ? own : nil);
+}
+
+void SGAutoEqTakeOff(void) {
+    if (entryOf(sg_outputUID)) {
+        applyNone(ownGraphicEq(), NO);
+        rememberPick();
+        return;
+    }
+    // A forgotten output's correction plays on as a plain pick, and what it replaced is still kept.
+    NSDictionary *kept = keptOwn();
+    if (kept) setGraphicEq(kept);
+    else takeOff();
+    keepOwn(nil);
+}
+
+// What the engine's queue reads: sg_outputUID is the main thread's, so the balance is copied out of it here.
+static _Atomic NSInteger sg_balance;
+
+static void publishBalance(void) {
+    id all = [NSUserDefaults.standardUserDefaults objectForKey:SGKeyDSPBalance];
+    id value = [all isKindOfClass:NSDictionary.class] && sg_outputUID ? all[sg_outputUID] : nil;
+    atomic_store(&sg_balance, [value isKindOfClass:NSNumber.class] ? MAX(-100, MIN(100, [value integerValue])) : 0);
+    SGDSPApply(SGKeyDSPBalance);
+}
+
+// What is remembered for the output goes on: its correction, or none. NO when nothing is remembered for it.
+// `own` is the user's Graphic EQ, kept meanwhile; `fromPreset` when one of the user's presets just brought another.
+static BOOL applyRemembered(NSString *uid, NSDictionary *own, BOOL fromPreset) {
+    NSDictionary *entry = entryOf(uid);
+    if (!entry) return NO;
+    NSString *path = stringIn(entry, @"path"), *nodes = stringIn(entry, @"nodes");
+    if (path.length && nodes.length) {
+        setGraphicEq(@{@"nodes": nodes, @"headphone": path, @"on": @YES});
+        keepOwn(own);
+        SGLog(@"autoeq: a remembered output connected, its correction on%@", SGDSPSwitch(SGKeyDSP) ? @"" : @" (Audio effects are off)");
+    } else {
+        applyNone(own, fromPreset);
+        SGLog(@"autoeq: a remembered output connected, None remembered for it");
+    }
+    setFollowed(uid);
+    return YES;
+}
+
+// Loads one of the user's presets, or the built-in one of that name. The loaders turn the master switch on; an
+// output's preset never does, so it goes back to what it was. What it replaces is saved first as Before
+// presets, as the Presets page saves it, so a load can be undone from there.
+// YES when it was the user's, which holds a Graphic EQ of its own.
+static BOOL loadPreset(NSString *name) {
+    SGDSPSaveUserPreset(SGDSPBeforePresets);
+    BOOL on = SGDSPSwitch(SGKeyDSP);
+    BOOL own = SGDSPLoadUserPreset(name);
+    NSUInteger index = own ? NSNotFound : [SGDSPBuiltInPresetNames() indexOfObject:name];
+    if (index != NSNotFound) SGDSPLoadBuiltInPreset((NSInteger)index);
+    if (!on) SGDSPSetSwitch(SGKeyDSP, NO);
+    return own;
+}
+
+static NSDictionary *outputPresets(void) {
+    id all = [NSUserDefaults.standardUserDefaults objectForKey:SGKeyDSPOutputPresets];
+    return [all isKindOfClass:NSDictionary.class] ? all : @{};
+}
+
+// The preset kept for the output, or nil, also when its name is no longer a preset.
+static NSString *outputPreset(NSString *uid) {
+    NSString *name = uid ? outputPresets()[uid] : nil;
+    if ([name isEqual:SGDSPBeforePresets]) return nil;   // rewritten by the Presets page, never offered
+    return [SGDSPUserPresetNames() containsObject:name] || [SGDSPBuiltInPresetNames() containsObject:name] ? name : nil;
+}
+
+static void setOutputPreset(NSString *uid, NSString *name) {
+    NSMutableDictionary *all = [outputPresets() mutableCopy];
+    all[uid] = name;   // nil removes it
+    [NSUserDefaults.standardUserDefaults setObject:all forKey:SGKeyDSPOutputPresets];
+}
+
+NSString *SGAutoEqOutputPreset(void) {
+    return outputPreset(sg_outputUID);
+}
+
+void SGAutoEqSetOutputPreset(NSString *name) {
+    // The output's own preset again: nothing to keep, and a load would undo the edits made since.
+    if (!sg_outputUID.length || [name isEqual:outputPreset(sg_outputUID)]) return;
+    setOutputPreset(sg_outputUID, name);
+    if (!name) return;
+    // As a move to this output would leave it: the preset, then what is remembered for the output.
+    NSDictionary *own = ownGraphicEq();
+    BOOL fromPreset = loadPreset(name);
+    applyRemembered(sg_outputUID, own, fromPreset);
+    changed();
 }
 
 void SGAutoEqOutputChanged(NSString *uid, NSString *name) {
     if (!uid.length || [uid isEqualToString:sg_outputUID]) return;
     sg_outputUID = [uid copy];
     sg_outputName = name.length ? [name copy] : sg_outputUID;
-    NSDictionary *entry = outputs()[uid];
-    if (entry) {
-        if (![entry[@"name"] isEqual:sg_outputName]) {
-            NSMutableDictionary *renamed = [entry mutableCopy];
-            renamed[@"name"] = sg_outputName;
-            setOutput(uid, renamed);
+    // This output's balance goes to the engine, which ignores it while the effects are off.
+    publishBalance();
+    NSDictionary *entry = entryOf(uid);
+    if (entry && ![entry[@"name"] isEqual:sg_outputName]) {
+        NSMutableDictionary *renamed = [entry mutableCopy];
+        renamed[@"name"] = sg_outputName;
+        setOutput(uid, renamed);
+    }
+    if (outputPresets()[uid] && !outputPreset(uid)) setOutputPreset(uid, nil);
+    // A launch on the output Spotify was last on is no move: what the user changed since stays.
+    NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+    if (![uid isEqualToString:[store stringForKey:SGKeyDSPOutputLast]]) {
+        [store setObject:uid forKey:SGKeyDSPOutputLast];
+        NSDictionary *own = ownGraphicEq();
+        // The preset first: a correction remembered for this output then wins for the Graphic EQ. One of the
+        // user's presets holds a Graphic EQ of its own; a built-in one leaves the Graphic EQ as it is.
+        NSString *preset = outputPreset(uid);
+        BOOL fromPreset = preset && loadPreset(preset);
+        if (preset) SGLog(@"autoeq: an output connected, its preset loaded");
+        if (!applyRemembered(uid, own, fromPreset) && followed().length) {
+            // The correction came on for another output and this one has none: the user's own Graphic EQ is back,
+            // unless one of their presets just brought another.
+            if (!fromPreset) setGraphicEq(own);
+            SGLog(@"autoeq: an output connected with nothing remembered, the last one's correction off");
+            setFollowed(@"");
+            keepOwn(nil);
         }
-        NSString *path = entry[@"path"], *nodes = entry[@"nodes"];
-        if (path.length && nodes.length) {
-            SGDSPSetString(SGKeyDSPGraphicEqNodes, nodes);
-            SGDSPSetString(SGKeyDSPGraphicEqHeadphone, path);
-            SGDSPSetSwitch(SGKeyDSPGraphicEq, YES);
-            SGLog(@"autoeq: %@ connected, its correction %@ on%@", sg_outputName, SGAutoEqNameOf(path), SGDSPSwitch(SGKeyDSP) ? @"" : @" (Audio effects are off)");
-        } else {
-            takeOff();
-            SGLog(@"autoeq: %@ connected, None remembered for it", sg_outputName);
-        }
-        setFollowed(uid);
-    } else if (followed().length) {
-        // The correction came on for another output; this one has none.
-        if (correctionInUse()) SGLog(@"autoeq: %@ connected, with no correction remembered: %@ off", sg_outputName, SGAutoEqNameOf(SGDSPString(SGKeyDSPGraphicEqHeadphone)));
-        takeOff();
-        setFollowed(@"");
     }
     changed();
+}
+
+NSInteger SGAutoEqBalance(void) {
+    return atomic_load(&sg_balance);
+}
+
+void SGAutoEqSetBalance(NSInteger percent) {
+    if (!sg_outputUID.length) return;
+    id stored = [NSUserDefaults.standardUserDefaults objectForKey:SGKeyDSPBalance];
+    NSMutableDictionary *all = [stored isKindOfClass:NSDictionary.class] ? [stored mutableCopy] : [NSMutableDictionary dictionary];
+    if (percent == 0) [all removeObjectForKey:sg_outputUID];
+    else all[sg_outputUID] = @(MAX(-100, MIN(100, percent)));
+    [NSUserDefaults.standardUserDefaults setObject:all forKey:SGKeyDSPBalance];
+    publishBalance();
 }
 
 NSString *SGAutoEqOutputUID(void) {
@@ -224,14 +400,17 @@ void SGAutoEqRememberOutput(BOOL remember) {
         return;
     }
     setOutput(sg_outputUID, @{@"name": sg_outputName, @"path": @"", @"nodes": @""});
+    // Kept for a correction that is gone by now: the one remembered here replaced nothing.
+    if (!keptOwn()) keepOwn(nil);
     rememberPick();
 }
 
 BOOL SGAutoEqOutputRemembered(NSString *uid) {
-    return uid.length && outputs()[uid] != nil;
+    return entryOf(uid) != nil;
 }
 
-// What plays stays: forgetting an output does not take its correction off now.
+// What plays stays: forgetting an output does not take its correction off now. What that correction replaced is kept
+// for a None picked later.
 void SGAutoEqForgetOutput(NSString *uid) {
     if (!uid.length) return;
     NSMutableDictionary *all = [outputs() mutableCopy];
@@ -245,7 +424,8 @@ NSArray<NSDictionary<NSString *, NSString *> *> *SGAutoEqRememberedOutputs(void)
     NSMutableArray *list = [NSMutableArray array];
     [outputs() enumerateKeysAndObjectsUsingBlock:^(NSString *uid, NSDictionary *entry, BOOL *stop) {
         if (![entry isKindOfClass:NSDictionary.class]) return;
-        [list addObject:@{@"uid": uid, @"name": entry[@"name"] ?: uid, @"path": entry[@"path"] ?: @""}];
+        NSString *name = stringIn(entry, @"name");
+        [list addObject:@{@"uid": uid, @"name": name.length ? name : uid, @"path": stringIn(entry, @"path")}];
     }];
     [list sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"name" ascending:YES selector:@selector(localizedCaseInsensitiveCompare:)]]];
     return list;

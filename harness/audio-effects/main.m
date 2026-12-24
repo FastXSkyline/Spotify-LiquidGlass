@@ -9,11 +9,11 @@
 // - the Graphic EQ's FIR against its curve; the convolver: Dirac responses as identity, a random 4 path
 //   response against direct convolution, resampling, the modes, the files it refuses;
 // - ViPER DDC files in either feedback sign, at their rates and moved to another; Liveprog scripts, their
-//   errors with the file's lines, memory without allocation;
+//   errors with the file's lines, memory without allocation, endless ones stopped;
 // - reverb tails by preset, stereo widening, crossfeed keeping mono mono, the tube's harmonics and aliases,
 //   the compander flat at zero and evening out or widening dynamics;
 // - crossfades without clicks, everything on (finite, under the ceiling, no allocation on the render thread,
-//   by malloc_logger, so Apple's reverb unit is counted too), a sample rate change, a reset, a thread changing
+//   by malloc_logger, so Apple's reverb unit is counted too), a sample rate change, an effect that breaks, a thread changing
 //   settings while another processes, and what each effect costs per 1024-frame block.
 //
 //     ./build.sh && build/audio-effects <song> <out dir>
@@ -232,6 +232,7 @@ static void allOff(SGDSPEngine *engine) {
     SGDSPEngineSetDDC(engine, false, NULL, error, sizeof error);
     SGDSPEngineSetLiveprog(engine, false, NULL, error, sizeof error);
     SGDSPEngineSetReverb(engine, false, 5, 50);
+    SGDSPEngineSetAmbient(engine, false, 0, 50);
     SGDSPEngineSetStereoWide(engine, false, 60);
     SGDSPEngineSetCrossfeed(engine, false, 2);
     SGDSPEngineSetTube(engine, false, 2);
@@ -390,6 +391,20 @@ static void checkOutput(Audio song) {
     SGDSPEngineFree(engine);
 }
 
+static void checkBalance(void) {
+    printf("\nbalance\n");
+    SGDSPEngine *engine = SGDSPEngineCreate(kRate);
+    allOff(engine);
+    double left, right;
+    SGDSPEngineSetBalance(engine, 1);
+    left = stepGain(engine, 1000, 0.5, kRate, &right);
+    CHECK(left < -100 && fabs(right) < 0.001, "balance 1: left %.1f dB, right %+.4f dB", left, right);
+    SGDSPEngineSetBalance(engine, 0);
+    left = stepGain(engine, 1000, 0.5, kRate, &right);
+    CHECK(fabs(left) < 0.001 && fabs(right) < 0.001, "balance 0: left %+.4f dB, right %+.4f dB", left, right);
+    SGDSPEngineFree(engine);
+}
+
 #pragma mark - equalizer and bass
 
 static void checkEqualizer(void) {
@@ -448,6 +463,11 @@ static void checkBass(void) {
     vDSP_maxmgv(loud.left + loud.frames / 2, 1, &peak, loud.frames / 2);
     CHECK(20 * log10(peak) < -2.5, "10 dB, a 40 Hz tone at -6 dBFS: lifted only to %.2f dBFS peak (the knee is -3)", 20 * log10(peak));
     freeAudio(loud);
+    Audio quiet = tone(40, pow(10, -30 / 20.0), 4, kRate, false);
+    run(engine, quiet, kPattern1024);
+    freeAudio(quiet);
+    low = stepGain(engine, 40, pow(10, -30 / 20.0), kRate, NULL);
+    CHECK(fabs(low - want) < 0.2, "10 dB, quiet again for 4 s after it: 40 Hz %+.2f dB, all of the lift back", low);
     SGDSPEngineFree(engine);
 }
 
@@ -561,7 +581,8 @@ static void checkConvolver(Audio song) {
         noise.left[i] = (float)(rand() / (double)RAND_MAX - 0.5) * 0.1f;
         noise.right[i] = (float)(rand() / (double)RAND_MAX - 0.5) * 0.1f;
     }
-    SGDSPEngineReset(engine);
+    SGDSPEngineFree(engine);
+    engine = SGDSPEngineCreate(kRate);
     ok = ok && SGDSPEngineSetConvolver(engine, true, irPath(@"random-4.wav").UTF8String, 0, error, sizeof error);
     // The crossfade in takes the first block; the reference starts from there.
     SGDSPEngineRestart(engine);
@@ -757,6 +778,46 @@ static void checkLiveprog(void) {
     ok = SGDSPEngineSetLiveprog(engine, true, functions, error, sizeof error);
     measured = stepGain(engine, 440, 0.5, kRate, NULL);
     CHECK(ok && fabs(measured) < 0.001, "a function from @init called in @sample: %+.4f dB%s%s", measured, ok ? "" : ": ", ok ? "" : error);
+
+    // Scripts that never end, or take far longer than the sound they are given: each may hold one block up, not hang it.
+    struct { const char *what, *script; } slow[] = {
+        {"an endless loop", "@sample\nwhile(1);\nspl0 = 0;\n"},
+        {"an endless loop in @block", "@block\nwhile(1) ( while(1); );\n@sample\nspl0 = spl0;\n"},
+        {"functions calling each other 2^30 times", "@init\nfunction f0(x) ( x + 1; );\n%s@sample\nx = f30(x);\n"},
+        {"a megabyte cleared every sample", "@sample\nmemset(0, 0, 1000000);\n"},
+    };
+#if SG_COUNTS_ALLOCATIONS
+    const double patience = 1;
+#else
+    const double patience = 30;   // a sanitizer's own slowness
+#endif
+    NSMutableString *calls = [NSMutableString string];
+    for (int f = 1; f <= 30; f++) [calls appendFormat:@"function f%d(x) ( f%d(f%d(x)); );\n", f, f - 1, f - 1];
+    for (size_t i = 0; i < sizeof slow / sizeof *slow; i++) {
+        NSString *script = [@(slow[i].script) stringByReplacingOccurrencesOfString:@"%s" withString:calls];
+        ok = SGDSPEngineSetLiveprog(engine, true, script.UTF8String, error, sizeof error);
+        Audio sound = tone(1000, 0.5, 0.5, kRate, false);
+        uint64_t start = mach_absolute_time();
+        run(engine, sound, kPattern1024);
+        double took = ticksToMS(mach_absolute_time() - start);
+        double level = toneLevel(sound.left + 12000, 9600, 1000, kRate);
+        bool dropped = SGDSPEngineDropStoppedLiveprog(engine), again = SGDSPEngineDropStoppedLiveprog(engine);
+        CHECK(ok && took < 100 * patience && dropped && !again && fabs(level - 20 * log10(0.5)) < 0.01,
+              "%s: half a second of sound took %.1f ms, the script turned off, the tone at %.2f dB%s%s", slow[i].what, took, level, ok ? "" : ": ", ok ? "" : error);
+        freeAudio(sound);
+    }
+    uint64_t start = mach_absolute_time();
+    ok = SGDSPEngineSetLiveprog(engine, true, "@init\nwhile(1) ( while(1); );\n@sample\nspl0 = 0;\n", error, sizeof error);
+    double took = ticksToMS(mach_absolute_time() - start);
+    CHECK(!ok && took < 2000 * patience, "an endless @init is refused after %.0f ms: \"%s\"", took, error);
+    // Heavy, but in real time: it has to stay on.
+    ok = SGDSPEngineSetLiveprog(engine, true, "@sample\ni = 0;\nsum = 0;\nloop(300, sum += i[0] * i[1000]; i += 1);\nspl0 += sum;\n", error, sizeof error);
+    Audio sound = tone(1000, 0.5, 1, kRate, false);
+    start = mach_absolute_time();
+    run(engine, sound, kPattern1024);
+    took = ticksToMS(mach_absolute_time() - start);
+    CHECK(ok && !SGDSPEngineDropStoppedLiveprog(engine), "a loop of 300 every sample stays on: a second of sound took %.0f ms", took);
+    freeAudio(sound);
     SGDSPEngineFree(engine);
 }
 
@@ -885,6 +946,17 @@ static void checkCompander(void) {
     for (int i = 0; i < 24; i++) worst = fmax(worst, fabs(stepGain(engine, 30 * pow(600, i / 23.0), 0.25, kRate, NULL)));
     CHECK(worst < 0.02, "every band at 0: flat from 30 Hz to 18 kHz within %.4f dB", worst);
     SGDSPEngineFree(engine);
+    // A hands-free call's rates, where the top crossovers do not fit under half the rate.
+    const double low[] = {8000, 16000};
+    for (int r = 0; r < 2; r++) {
+        engine = SGDSPEngineCreate(low[r]);
+        allOff(engine);
+        SGDSPEngineSetCompander(engine, true, 0.22, kCompanderFrequencies, zeros);
+        worst = 0;
+        for (int i = 0; i < 16; i++) worst = fmax(worst, fabs(stepGain(engine, 60 * pow(0.4 * low[r] / 60, i / 15.0), 0.25, low[r], NULL)));
+        CHECK(worst < 0.02 && SGDSPEngineDropBroken(engine) < 0, "at %.0f Hz it runs, flat within %.4f dB", low[r], worst);
+        SGDSPEngineFree(engine);
+    }
     const double *settings[] = {plus, minus};
     for (int s = 0; s < 2; s++) {
         engine = SGDSPEngineCreate(kRate);
@@ -904,15 +976,101 @@ static void checkCompander(void) {
     }
 }
 
+// The loudness of ITU-R BS.1770 at 48 kHz, without its gate.
+static double loudness(Audio audio) {
+    static const SGBiquad shelf = {1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585};
+    static const SGBiquad pass = {1, -2, 1, -1.99004745483398, 0.99007225036621};
+    double sum = 0;
+    for (int c = 0; c < 2; c++) {
+        const float *samples = c ? audio.right : audio.left;
+        SGBiquadState a = {0}, b = {0};
+        for (size_t i = 0; i < audio.frames; i++) {
+            double z = SGBiquadTick(&pass, &b, SGBiquadTick(&shelf, &a, samples[i]));
+            sum += z * z;
+        }
+    }
+    return -0.691 + 10 * log10(sum / audio.frames);
+}
+
+// What is left past the engine's block of delay, the change of level and a crossfade.
+static Audio settled(Audio audio) {
+    size_t skip = kSGDSPEngineBlock * 4;
+    return (Audio){audio.left + skip, audio.right + skip, audio.frames - skip};
+}
+
+static void checkAmbient(void) {
+    printf("\nambient sounds\n");
+    static const char *names[SGDSPAmbientSoundCount] = {"rain", "waves", "wind", "white", "pink", "brown"};
+    char line[300] = "";
+    double quietest = 0, loudest = -100;
+    bool finite = true;
+    for (int s = 0; s < SGDSPAmbientSoundCount; s++) {
+        SGDSPEngine *engine = SGDSPEngineCreate(kRate);
+        allOff(engine);
+        SGDSPEngineSetAmbient(engine, true, s, 100);
+        // Several swells and gusts long.
+        Audio silence = makeAudio((size_t)kRate * 60);
+        run(engine, silence, kPattern1024);
+        float peak;
+        finite = finiteAndBounded(silence, 0.98f, &peak) && finite;
+        double level = loudness(silence);
+        quietest = fmin(quietest, level);
+        loudest = fmax(loudest, level);
+        snprintf(line + strlen(line), sizeof line - strlen(line), "%s%s %.1f (peak %.2f)", s ? ", " : "", names[s], level, peak);
+        freeAudio(silence);
+        SGDSPEngineFree(engine);
+    }
+    CHECK(finite && quietest > -19 && loudest < -17, "over silence at 100%%, LUFS: %s", line);
+
+    // Another sound and another level, then off: what is left is the input.
+    SGDSPEngine *engine = SGDSPEngineCreate(kRate);
+    allOff(engine);
+    SGDSPEngineSetAmbient(engine, true, SGDSPAmbientWhite, 100);
+    Audio a = makeAudio((size_t)kRate), b = makeAudio((size_t)kRate), c = makeAudio((size_t)kRate);
+    run(engine, a, kPattern1024);
+    SGDSPEngineSetAmbient(engine, true, SGDSPAmbientWhite, 50);
+    run(engine, b, kPattern1024);
+    double less = loudness(settled(b)) - loudness(settled(a));
+    // What Music Haptics hears: a tone with the noise on it comes back as the tone, a block late.
+    static float tone[1024], lanes[2][1024], alone[1024];
+    double off = 0;
+    bool given = true;
+    for (int n = 0; n < 40; n++) {
+        for (int i = 0; i < 1024; i++) tone[i] = lanes[0][i] = lanes[1][i] = 0.3f * sinf(2 * (float)M_PI * i / 64);
+        SGDSPEngineProcess(engine, lanes[0], lanes[1], 1024);
+        given = SGDSPEngineMusic(engine, alone, 1024) && given;
+        for (int i = 0; i < 1024 && n > 1; i++) off = fmax(off, fabs(alone[i] - tone[i]));
+    }
+    CHECK(given && off < 1e-6, "a tone under noise is heard alone to within %.1g", off);
+    SGDSPEngineSetSourceGain(engine, 0);
+    Audio faded = makeAudio((size_t)kRate);
+    run(engine, faded, kPattern1024);
+    float peak;
+    bool silent = finiteAndBounded(settled(faded), 0, &peak);
+    CHECK(silent, "with the music faded out, as the sleep timer does, the peak is %g", peak);
+    freeAudio(faded);
+    SGDSPEngineSetSourceGain(engine, 1);
+    SGDSPEngineSetAmbient(engine, true, SGDSPAmbientBrown, 50);
+    SGDSPEngineSetAmbient(engine, false, SGDSPAmbientBrown, 50);
+    run(engine, c, kPattern1024);
+    silent = finiteAndBounded(settled(c), 0, &peak);
+    CHECK(!SGDSPEngineMusic(engine, alone, 1024), "with the effect off there is nothing to take out");
+    CHECK(fabs(less + 12) < 0.5 && silent, "50%% is %.1f dB under 100%%; switched off, the peak is %g", -less, peak);
+    freeAudio(a);
+    freeAudio(b);
+    freeAudio(c);
+    SGDSPEngineFree(engine);
+}
+
 #pragma mark - crossfades, everything on, rates
 
 typedef enum {
-    kCompander, kBass, kEqualizer, kGraphicEq, kConvolver, kDDC, kLiveprog, kReverb, kWide, kCrossfeed, kTube, kEffectCount
+    kCompander, kBass, kEqualizer, kGraphicEq, kConvolver, kDDC, kLiveprog, kReverb, kWide, kCrossfeed, kTube, kAmbient, kEffectCount
 } Effect;
 
 static const char *kEffectNames[] = {
     "compander", "bass boost 5 dB", "equalizer", "Graphic EQ", "convolver 2.5 s room", "DDC", "Liveprog stereo script", "reverb plate",
-    "stereo wide 60%", "crossfeed", "tube 2 dB",
+    "stereo wide 60%", "crossfeed", "tube 2 dB", "ambient waves",
 };
 
 static bool setEffect(SGDSPEngine *engine, Effect effect, bool on) {
@@ -937,6 +1095,7 @@ static bool setEffect(SGDSPEngine *engine, Effect effect, bool on) {
     case kWide: SGDSPEngineSetStereoWide(engine, on, 60); break;
     case kCrossfeed: SGDSPEngineSetCrossfeed(engine, on, 2); break;
     case kTube: SGDSPEngineSetTube(engine, on, 2); break;
+    case kAmbient: SGDSPEngineSetAmbient(engine, on, 1, 50); break;
     default: break;
     }
     if (!ok) printf("         %s: %s\n", kEffectNames[effect], error);
@@ -1025,8 +1184,100 @@ static void checkAllOn(Audio song) {
     SGDSPEngineFree(engine);
 }
 
-static void checkRateAndReset(Audio song) {
-    printf("\nsample rate change and reset\n");
+// A script giving more than a float holds, so infinity, from its second second on, between effects with a memory of their own: it alone goes off.
+static void checkBroken(void) {
+    printf("\nan effect that breaks\n");
+    char error[300] = "";
+    const char *script = "@sample\nn += 1;\nn > 48000 ? spl0 = 10^300;\n";
+    SGDSPEngine *engine = SGDSPEngineCreate(kRate), *without = SGDSPEngineCreate(kRate);
+    SGDSPEngine *both[] = {engine, without};
+    double gains[15] = {0, 0, 6};
+    for (int e = 0; e < 2; e++) {
+        allOff(both[e]);
+        SGDSPEngineSetEqualizer(both[e], true, kEqFrequencies, gains);
+        SGDSPEngineSetCrossfeed(both[e], true, 1);
+    }
+    bool ok = SGDSPEngineSetLiveprog(engine, true, script, error, sizeof error);
+    Audio out = tone(1000, 0.3, 4, kRate, false), same = copyAudio(out);
+    run(engine, out, kPattern1024);
+    run(without, same, kPattern1024);
+    float peak = 0, largest = 0;
+    for (size_t i = (size_t)kRate * 2; i < out.frames; i++) largest = fmaxf(largest, fabsf(out.left[i] - same.left[i]));
+    SGDSPEngineStats stats = SGDSPEngineReadStats(engine, false);
+    CHECK(ok && finiteAndBounded(out, 0.98856f, &peak) && stats.faults == 1, "a script giving infinity: %llu of %llu blocks silenced", stats.faults, stats.blocks);
+    CHECK(largest < 1e-4f, "the equalizer and crossfeed play on as without it: %g apart at most", largest);
+    int first = SGDSPEngineDropBroken(engine), second = SGDSPEngineDropBroken(engine);
+    CHECK(first == SlotLiveprog && second == -1, "named once, and nothing else is (%d, %d)", first, second);
+
+    // Set again before and after the engine was asked: it runs, and is not blamed for what the last one gave.
+    for (int asked = 0; asked < 2; asked++) {
+        SGDSPEngineSetLiveprog(engine, true, script, error, sizeof error);
+        run(engine, out, kPattern1024);
+        if (asked) SGDSPEngineDropBroken(engine);
+        SGDSPEngineSetLiveprog(engine, true, "@sample\nspl0 *= 0.5;\nspl1 *= 0.5;\n", error, sizeof error);
+        uint64_t before = SGDSPEngineReadStats(engine, false).faults;
+        double level = stepGain(engine, 1000, 0.1, kRate, NULL), plain = stepGain(without, 1000, 0.1, kRate, NULL);
+        CHECK(fabs(level - plain + 6.02) < 0.05 && SGDSPEngineReadStats(engine, false).faults == before && SGDSPEngineDropBroken(engine) == -1,
+              "another script set %s it was turned off: %+.2f dB", asked ? "after" : "before", level - plain);
+    }
+
+    Audio bad = tone(1000, 0.3, 1, kRate, false);
+    bad.left[20000] = NAN;
+    uint64_t before = SGDSPEngineReadStats(engine, false).faults;
+    run(engine, bad, kPattern1024);
+    CHECK(finiteAndBounded(bad, 0.98856f, &peak) && SGDSPEngineReadStats(engine, false).faults == before + 1 && SGDSPEngineDropBroken(engine) == -1,
+          "a NaN in the sound that comes in: one block silenced, no effect turned off");
+
+    // Turned off while it gives the other end of a float's range: the crossfade out overflows with nothing left to turn off.
+    SGDSPEngineSetEqualizer(engine, false, kEqFrequencies, gains);
+    SGDSPEngineSetCrossfeed(engine, false, 1);
+    SGDSPEngineSetLiveprog(engine, true, "@sample\nspl0 = -spl0;\nspl1 = -spl1;\n", error, sizeof error);
+    Audio huge = makeAudio(kSGDSPEngineBlock * 4);
+    run(engine, huge, kPattern1024);
+    for (size_t i = 0; i < huge.frames; i++) huge.left[i] = huge.right[i] = 3e38f;
+    SGDSPEngineSetLiveprog(engine, false, NULL, error, sizeof error);
+    before = SGDSPEngineReadStats(engine, false).faults;
+    run(engine, huge, kPattern1024);
+    int asked = 0;
+    while (asked < 20 && SGDSPEngineDropBroken(engine) != -1) asked++;
+    CHECK(SGDSPEngineReadStats(engine, false).faults > before && asked == 0, "an effect turned off near the largest float: %d named (20 is for ever)", asked);
+    freeAudio(huge);
+
+    // A script growing slowly reaches sizes no sound has long before infinity: it goes off, not the room after it.
+    SGDSPEngineRestart(engine);
+    SGDSPEngineSetConvolver(engine, true, irPath(@"random-4.wav").UTF8String, 0, error, sizeof error);
+    SGDSPEngineSetLiveprog(engine, true, "@init\ng = 1;\n@sample\ng *= 1.0001;\nspl0 *= g;\nspl1 *= g;\n", error, sizeof error);
+    Audio grows = tone(1000, 0.3, 25, kRate, false);
+    int dropped[4] = {-1, -1, -1, -1}, count = 0;
+    for (size_t from = 0; from + kSGDSPEngineBlock <= grows.frames; from += kSGDSPEngineBlock) {
+        Audio part = {.left = grows.left + from, .right = grows.right + from, .frames = kSGDSPEngineBlock};
+        run(engine, part, kPattern1024);
+        int slot = SGDSPEngineDropBroken(engine);
+        if (slot != -1 && count < 4) dropped[count++] = slot;
+    }
+    CHECK(count == 1 && dropped[0] == SlotLiveprog && finiteAndBounded(grows, 0.98856f, &peak), "a script growing slowly before the convolver: %d turned off (%d, %d)", count,
+          dropped[0], dropped[1]);
+    // Replaced while it gives such a block, it is not faded from.
+    SGDSPEngineSetConvolver(engine, false, NULL, 0, error, sizeof error);
+    SGDSPEngineSetLiveprog(engine, true, "@sample\nn += 1;\nn > 2048 ? spl0 = 10^35;\n", error, sizeof error);
+    Audio ending = tone(1000, 0.3, 2048 / kRate, kRate, false), fresh = tone(1000, 0.3, 2048 / kRate, kRate, false);
+    run(engine, ending, kPattern1024);
+    SGDSPEngineSetLiveprog(engine, true, "@sample\nspl0 *= 0.5;\n", error, sizeof error);
+    run(engine, fresh, kPattern1024);
+    CHECK(SGDSPEngineDropBroken(engine) == -1 && finiteAndBounded(fresh, 0.31f, &peak) && peak > 0.05f, "a script replaced as it gives such a block: the new one stays on, peak %.3f",
+          peak);
+    freeAudio(grows);
+    freeAudio(ending);
+    freeAudio(fresh);
+    freeAudio(out);
+    freeAudio(same);
+    freeAudio(bad);
+    SGDSPEngineFree(engine);
+    SGDSPEngineFree(without);
+}
+
+static void checkRate(Audio song) {
+    printf("\nsample rate change\n");
     SGDSPEngine *engine = SGDSPEngineCreate(kRate);
     allOff(engine);
     allOn(engine);
@@ -1047,7 +1298,8 @@ static void checkRateAndReset(Audio song) {
     }
     SGDSPEngineSetSampleRate(engine, kRate);
     allOn(engine);
-    SGDSPEngineReset(engine);
+    SGDSPEngineSetSampleRate(engine, 44100);
+    SGDSPEngineSetSampleRate(engine, kRate);
     SGDSPEngineSetOutput(engine, 0, -0.1, 60);
     SGDSPEngineRestart(engine);
     Audio quiet = copyAudio(song);
@@ -1056,7 +1308,7 @@ static void checkRateAndReset(Audio song) {
     run(engine, out, kPatternMixed);
     float largest;
     size_t differ = delayedDifferences(quiet, out, &largest);
-    CHECK(differ == 0, "after a reset every effect is off and the output is the input one block later (%zu differ)", differ);
+    CHECK(differ == 0, "after a rate change every effect is off and the output is the input one block later (%zu differ)", differ);
     freeAudio(a);
     freeAudio(quiet);
     freeAudio(out);
@@ -1205,12 +1457,14 @@ int main(int argc, const char *argv[]) {
         if (stressOnly) {
             checkConvolver(song);
             checkStress(song, true);
-            checkRateAndReset(song);
+            checkRate(song);
+            checkBroken();
             checkLiveprog();
         } else {
             checkBypass(song);
             checkRestart(song);
             checkOutput(song);
+            checkBalance();
             checkEqualizer();
             checkBass();
             checkGraphicEq();
@@ -1222,9 +1476,11 @@ int main(int argc, const char *argv[]) {
             checkCrossfeed();
             checkTube();
             checkCompander();
+            checkAmbient();
             checkCrossfades();
             checkAllOn(song);
-            checkRateAndReset(song);
+            checkRate(song);
+            checkBroken();
             checkStress(song, false);
             checkCost(song);
         }

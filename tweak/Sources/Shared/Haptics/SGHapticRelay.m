@@ -29,10 +29,6 @@ NSURL *SGHapticAddonPackage(void) {
     return [NSBundle.mainBundle URLForResource:@"VitrineAddon" withExtension:@"deb"];
 }
 
-uint64_t SGHapticAddonInstalledBuild(void) {
-    return sg_installedBuild;
-}
-
 BOOL SGHapticAddonOutdated(void) {
     return sg_available && sg_installedBuild > 0 && sg_installedBuild < kSGRelayAddonBuild && SGHapticAddonPackage();
 }
@@ -102,11 +98,13 @@ static void offerUpdate(void) {
         UIViewController *top = SGTopController();
         if (!top || !SGHapticAddonOutdated() || [top isKindOfClass:UIAlertController.class]) return;
         [defaults setInteger:kSGRelayAddonBuild forKey:kUpdateOfferedKey];
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Update Vitrine Addon"
-            message:@"This Vitrine comes with a newer Vitrine Addon than the one installed. Tap Update, pick Sileo or Filza, install it, then respring."
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Update Vitrine Addon")
+            message:SGL(@"This Vitrine comes with a newer Vitrine Addon than the one installed. Tap Update, pick Sileo or Filza, install it, then respring.")
             preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Update" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { SGHapticAddonShareSoon(); }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Update") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { SGHapticAddonShareSoon(); }]];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Later") style:UIAlertActionStyleCancel handler:nil]];
+        // Over the player or Home at launch the alert would take the system's style; the mod's are dark.
+        SGPresentDark(alert);
         [top presentViewController:alert animated:YES completion:nil];
         SGLog(@"music haptics: the add-on's build %llu is older than this Vitrine's %d, its update offered", (unsigned long long)sg_installedBuild, kSGRelayAddonBuild);
     });
@@ -115,16 +113,17 @@ static void offerUpdate(void) {
 void SGHapticAddonExplain(NSString *feature) {
     BOOL carried = SGHapticAddonPackage() != nil;
     NSString *message = carried
-        ? [NSString stringWithFormat:@"%@ is played by SpringBoard, through a small add-on that comes with Vitrine. Tap Install, pick Sileo or Filza, install it, then respring. The switch stays on and works once the add-on is there.", feature]
-        : [NSString stringWithFormat:@"%@ is played by SpringBoard, through a small add-on that comes inside Vitrine's IPA. This install has no copy of it: install Vitrine from its IPA, then turn the switch on again to put the add-on in place.", feature];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Needs Vitrine Addon" message:message
+        ? [NSString stringWithFormat:SGL(@"%@ is played by SpringBoard, through a small add-on that comes with Vitrine. Tap Install, pick Sileo or Filza, install it, then respring. The switch stays on and works once the add-on is there."), feature]
+        : [NSString stringWithFormat:SGL(@"%@ is played by SpringBoard, through a small add-on that comes inside Vitrine's IPA. This install has no copy of it: install Vitrine from its IPA, then turn the switch on again to put the add-on in place."), feature];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Needs Vitrine Addon") message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     if (carried) {
-        [alert addAction:[UIAlertAction actionWithTitle:@"Install" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { SGHapticAddonShareSoon(); }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Install") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { SGHapticAddonShareSoon(); }]];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Later") style:UIAlertActionStyleCancel handler:nil]];
     } else {
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
     }
+    SGPresentDark(alert);
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 

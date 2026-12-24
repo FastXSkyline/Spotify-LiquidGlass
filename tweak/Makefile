@@ -20,6 +20,15 @@ ifneq ($(wildcard ../scripts/whats-new.sh),)
 $(shell ../scripts/whats-new.sh $(SG_VERSION) ../CHANGELOG.md Sources/App/Onboarding/SGWhatsNewNotes.h)
 endif
 
+# The commit (and, with uncommitted changes, the build time) About shows beside the version, the same way.
+ifndef SG_BUILD_TIME
+SG_BUILD_TIME := $(shell date +%m%d.%H%M)
+endif
+export SG_BUILD_TIME
+ifneq ($(wildcard ../scripts/build-stamp.sh),)
+$(shell SG_BUILD_TIME='$(SG_BUILD_TIME)' ../scripts/build-stamp.sh Sources/App/About/SGBuildStamp.h)
+endif
+
 TWEAK_NAME := spotifyglass
 
 # Every source under Sources/, so a new feature needs no Makefile edit. Shared/Flags/SGFlagList.m
@@ -30,10 +39,11 @@ spotifyglass_CFLAGS := -fobjc-arc -ISources -DSG_VERSION=\"$(SG_VERSION)\"
 # SG_DRIVER=1 for those, and every other build (make release, the release workflow's .deb) leaves it out.
 SG_DRIVER ?= 0
 spotifyglass_CFLAGS += -DSG_DRIVER=$(SG_DRIVER)
-spotifyglass_FRAMEWORKS := UIKit QuartzCore UniformTypeIdentifiers MediaPlayer CoreImage AudioToolbox AVFoundation CoreHaptics Accelerate CoreMotion CoreML CoreText OSLog
+spotifyglass_FRAMEWORKS := UIKit QuartzCore UniformTypeIdentifiers MediaPlayer CoreImage AudioToolbox AVFoundation AVKit CoreMedia CoreVideo CoreHaptics Accelerate CoreMotion CoreML CoreText OSLog PhotosUI ImageIO Vision NaturalLanguage Network
 # zlib unpacks KuGou's KRC lyrics (Shared/LyricsSources/KuGou.m).
-spotifyglass_LIBRARIES := z
-# Runtime swizzling instead of Substrate so the dylib has no extra dependency inside the IPA.
+spotifyglass_LIBRARIES := z sqlite3
+# Logos hooks go through the Objective-C runtime, not Substrate. The dylib still links CydiaSubstrate,
+# for the MSHookMessageEx call in Redesigned/Player/PlayerFooter.x.
 spotifyglass_LOGOS_DEFAULT_GENERATOR := internal
 
 # The audio effects' third-party C (vendor/audio: libbs2b, WDL's EEL2) is built by its own Makefile into a
@@ -53,7 +63,7 @@ spotifyglass.all.tweak.variables: sg-audio
 sg-audio:
 	@$(MAKE) --no-print-directory -C $(SG_AUDIO) PLATFORM=ios
 
-# The layers of Sources/ stay apart (scripts/check-layers.sh): an import across them fails the build.
-# A copy of tweak/ made without the scripts beside it builds unchecked.
+# The source checks (scripts/check.sh, the same ones `make check` and every pull request run) fail the build: layers,
+# known traps, settings and language tables. A copy of tweak/ made without the scripts beside it builds unchecked.
 before-all::
-	@if [ -x ../scripts/check-layers.sh ]; then ../scripts/check-layers.sh Sources; fi
+	@if [ -x ../scripts/check.sh ]; then ../scripts/check.sh sources; fi

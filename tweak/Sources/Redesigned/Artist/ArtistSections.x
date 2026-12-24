@@ -10,8 +10,8 @@
 // Components.UI.MusicVideoShelfHeader and WatchFeedCarouselEntryPointElement (videos).
 //
 // So the rule is by kind, never by the heading's words, which are the app's language: a hidden section's content
-// reports no height, and so do the heading and the spacer in the two cells before it. They were sized before it, so
-// the list is asked to lay out again once they are known. Every carousel is the same kind whatever it holds,
+// reports no height, and so do the heading and the spacer in the two cells before it.
+// Every carousel is the same kind whatever it holds,
 // so the carousels all stay; merch has a tab of its own, which ArtistField.x takes away. With a section's switch
 // off (Artist.h) its content is any other cell and stays. The pick's, the countdown's and About's identifiers are
 // strings of the 9.1.78 and 9.1.90 binaries (About's as its two labels', so it matches by prefix).
@@ -127,9 +127,7 @@ static BOOL onPageList(UICollectionViewCell *cell) {
 static void settle(UICollectionViewCell *cell, CGFloat natural) {
     UIView *content = cell.contentView;
     objc_setAssociatedObject(cell, &kSettledKey, @(natural), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (content.autoresizingMask & UIViewAutoresizingFlexibleHeight) content.autoresizingMask &= ~UIViewAutoresizingFlexibleHeight;
-    CGRect frame = CGRectMake(0, 0, cell.bounds.size.width, natural);
-    if (!CGRectEqualToRect(content.frame, frame)) content.frame = frame;
+    SGRHoldContent(cell, CGRectMake(0, 0, cell.bounds.size.width, natural));
     if (!content.hidden) content.hidden = YES;
     if (!cell.clipsToBounds) cell.clipsToBounds = YES;
     cell.accessibilityElementsHidden = YES;
@@ -138,8 +136,7 @@ static void settle(UICollectionViewCell *cell, CGFloat natural) {
 static void unsettle(UICollectionViewCell *cell) {
     UIView *content = cell.contentView;
     objc_setAssociatedObject(cell, &kSettledKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    content.autoresizingMask |= UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    content.frame = cell.bounds;
+    SGRReleaseContent(cell);
     content.hidden = NO;
     cell.clipsToBounds = NO;
     cell.accessibilityElementsHidden = NO;
@@ -184,12 +181,20 @@ static void logOnce(NSString *what) {
 %hook _TtC12Element_List18CollectionViewCell
 - (UICollectionViewLayoutAttributes *)preferredLayoutAttributesFittingAttributes:(UICollectionViewLayoutAttributes *)attributes {
     UICollectionViewCell *cell = (UICollectionViewCell *)self;
-    // Only the page's own list: a card inside a carousel is a cell of the same class, and its row decides.
     BOOL page = onPageList(cell) && attributes.indexPath;
     UICollectionView *list = page ? listOf(cell) : nil;
     if (!page) {
         if (objc_getAssociatedObject(cell, &kSettledKey)) unsettle(cell);
         return %orig;
+    }
+    // Still dropped, with the content and the width it was measured at: 0 without measuring it again (Album/AlbumSections.x).
+    if (objc_getAssociatedObject(cell, &kSettledKey) && cell.contentView.bounds.size.width == attributes.size.width &&
+        [droppedOf(list) containsObject:attributes.indexPath]) {
+        // A shelf measured before its heading takes it along once that is measured.
+        if (kindsOf(list)[attributes.indexPath].integerValue >= SGRArtistCellVideos) dropHeadingOf(list, attributes.indexPath);
+        UICollectionViewLayoutAttributes *zero = [attributes copy];
+        zero.size = CGSizeMake(zero.size.width, 0);
+        return zero;
     }
     UICollectionViewLayoutAttributes *result = %orig;
     NSIndexPath *path = attributes.indexPath;
@@ -215,14 +220,15 @@ static void logOnce(NSString *what) {
 
 // The cell's own passes size the content to the cell again.
 - (void)layoutSubviews {
-    %orig;
     UICollectionViewCell *cell = (UICollectionViewCell *)self;
     NSNumber *settled = objc_getAssociatedObject(self, &kSettledKey);
+    if (!settled || !SGRContentHeld(cell)) %orig;
     if (settled) settle(cell, settled.doubleValue);
     if (onPageList(cell)) {
         // What the cell paints over the field -- the "You liked" row, every carousel's collection and the
         // fade Popular's "See more" draws over its last track (device, trees/continuous/3.txt 2026-09-18).
         SGRClearCellPaint(cell);
+        SGRLiftGrays(cell);
         clearLikedBadge(cell);
         SGRArtistDressAbout(cell);
     }

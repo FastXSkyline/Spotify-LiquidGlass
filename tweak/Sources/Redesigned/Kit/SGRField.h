@@ -3,7 +3,7 @@
 // artwork itself at the top, blurred and dimmed and dissolving into the color (showsBackdrop).
 //
 // Nothing is blurred live and nothing is masked: the view draws a solid color layer, a black gradient
-// layer (the redesign is AMOLED throughout, fading the color to black down the page) and at most one
+// layer (fading the player's color to black, and a page's to a darker shade of itself) and at most one
 // bitmap layer rendered off the main thread, so it costs a few composited layers while the page moves. A new color or bitmap crossfades over
 // SGRCrossfade; the same image again is a no-op.
 //
@@ -25,6 +25,13 @@
 // Fluid artwork instead (SGRFluid.h): the cover itself blurred and slowly turning over the whole of the
 // bounds, under the same conditions for moving as `flows`. Setting one turns the other off.
 @property (nonatomic) BOOL fluid;
+// Plain black (#000000) over the whole of the bounds and the bleed instead of any of the above: no color read
+// from the artwork, no backdrop, nothing moving. Turns `flows` and `fluid` off. Turned off, the field reads the
+// last artwork again for the `flows` and `fluid` it has then, so set those first.
+@property (nonatomic) BOOL solidBlack;
+// A picture of the owner's over the black, aspect-fill over the whole of the bounds and the bleed, under a dark
+// veil. Still: nothing is read from it and nothing moves. Meant for `solidBlack`; nil for none.
+@property (nonatomic, strong) UIImage *photo;
 // Held still by the owner (the player while playback is paused, or while an Animated artwork clip covers
 // the field).
 @property (nonatomic) BOOL motionHeld;
@@ -36,10 +43,14 @@
 @property (nonatomic) CGFloat backdropHeight;
 // SGRNeutralField until a color arrives.
 @property (nonatomic, readonly) UIColor *fieldColor;
+// Posted on the main thread with the field as its object when fieldColor changes, for a view that paints
+// itself with it and is not laid out again.
+#define SGRFieldColorChangedNotification @"SGRFieldColorChanged"
 
 // The color from the artwork's main color rather than its bottom edge (SGRPaletteRequest's mainColor): a
 // playlist, album or artist page, whose cover dissolves into the field. The player keeps the edge, where its
-// backdrop meets the color. Set before the first artwork.
+// backdrop meets the color. Such a page keeps the color to its foot, a little darker there, instead of fading to
+// black (SGRPageColorFor). Set before the first artwork.
 @property (nonatomic) BOOL mainColor;
 
 // A color Spotify already has for the page (the player's background color, the album's wash), made fit

@@ -34,7 +34,6 @@ static NSArray *find(UIView *root, Class cls) {
     return found;
 }
 
-// The preset buttons, in order.
 static NSArray<UIButton *> *chipsOf(UIViewController *page) {
     return [page valueForKey:@"chips"];
 }
@@ -82,14 +81,13 @@ static void runChecks(UIViewController *page) {
         expect([[preview valueForKey:@"lineGap"] doubleValue] == 34 && lit(adjust) && [adjust.accessibilityValue isEqualToString:@"Custom"],
                [NSString stringWithFormat:@"a slider moves the preview's lines apart (%@ pt) and the look reads Custom",
                 [preview valueForKey:@"lineGap"]]);
-        // A preset picked over the sheet is read back into its sliders.
         [chips[0] sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];
         [sheet.tableView layoutIfNeeded];
         UISlider *again = nil;
         for (UISlider *slider in find(sheet.tableView, UISlider.class)) {
             if (slider.maximumValue == 40 && slider.minimumValue == 12) again = slider;
         }
-        expect(again.value == 24 && lit(chips[0]), [NSString stringWithFormat:@"Apple Music picked over the sheet puts its slider back to 24 (%.0f)", again.value]);
+        expect(again.value == 25 && lit(chips[0]), [NSString stringWithFormat:@"Apple Music picked over the sheet puts its slider back to 25 (%.0f)", again.value]);
         after(0.8, ^{
             printf("%d failed\n", sg_failures);
             fflush(stdout);
@@ -108,7 +106,7 @@ static void runChecks(UIViewController *page) {
     [args removeObjectForKey:SGRKeyLyricsLook];   // each launch starts from its own arguments
     if ([args objectForKey:@"preset"]) SGRSetLyricsLook(SGRLyricsLookPreset((NSUInteger)[args integerForKey:@"preset"]), nil);
     SGModSection *stand = SGSection(@"Sources", @[SGSwitchRow(@"Lyrics for every track", @"Even where Spotify has none", @"harness.everyTrack")]);
-    UIViewController *page = SGRLyricsSettingsPage(@"Lyrics", SGRestartNote, @[stand]);
+    UIViewController *page = SGRLyricsSettingsPage(@"Lyrics", @[stand]);
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
     nav.navigationBar.prefersLargeTitles = NO;
     nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;

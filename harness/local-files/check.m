@@ -3,6 +3,7 @@
 // Runs in its own defaults domain and Application Support, so nothing of the Mac's is touched. Exits
 // non-zero on the first wrong answer.
 #import <UIKit/UIKit.h>
+#import "Core/SGLog.h"
 #import "Shared/LocalFiles/LocalFiles.h"
 
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAILED line %d: %s\n", __LINE__, #cond); exit(1); } } while (0)
@@ -19,6 +20,15 @@ int main(void) {
         [NSUserDefaults.standardUserDefaults removeObjectForKey:SGKeyLocalFileEdits];
         NSString *uri = @"spotify:local:Daft+Punk:Discovery:One+More+Time%3A+Remix:320";
 
+        // A cover name from a settings file made by hand is no way out of the covers' folder: what it points at stays.
+        NSString *outside = [SGLocalFileCoversDirectory() stringByAppendingPathComponent:@"../../outside"].stringByStandardizingPath;
+        [NSFileManager.defaultManager createDirectoryAtPath:SGLocalFileCoversDirectory() withIntermediateDirectories:YES attributes:nil error:nil];
+        [@"kept" writeToFile:outside atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [NSUserDefaults.standardUserDefaults setObject:@{uri: @{@"cover": @"../../outside"}} forKey:SGKeyLocalFileEdits];
+        CHECK(!SGLocalFileCoverPath(SGLocalFileEditFor(uri)) && !SGLocalFileCoverPath(@{@"cover": @".."}));
+        SGLocalFileSaveEdit(uri, @{}, nil, NO);
+        CHECK(!SGLocalFileEditFor(uri) && [NSFileManager.defaultManager fileExistsAtPath:outside]);
+
         // The URI's own names, form decoded, and the bare URI as the key.
         NSDictionary *tags = SGLocalFileTags(uri);
         CHECK([tags[@"title"] isEqualToString:@"One More Time: Remix"] && [tags[@"artist"] isEqualToString:@"Daft Punk"]);
@@ -27,7 +37,7 @@ int main(void) {
         CHECK(!SGLocalFileLyricsKey(@"spotify:track:4uLU6hMCjMI75M1A2tKUQC"));
 
         // A cover alone keeps the key: no rename, so the lyrics stay where they are.
-        SGLocalFileSaveEdit(uri, @{@"title": @"One More Time: Remix", @"artist": @"", @"album": @"Discovery"}, square(), YES);
+        SGLocalFileSaveEdit(uri, @{@"title": @"One More Time: Remix", @"artist": @"", @"album": @"Discovery"}, SGLocalFileCoverData(square()), YES);
         NSDictionary *edit = SGLocalFileEditFor(uri);
         CHECK(edit[@"cover"] && !edit[@"number"] && !edit[@"title"]);
         CHECK([SGLocalFileLyricsKey(uri) isEqualToString:uri]);
@@ -49,12 +59,11 @@ int main(void) {
         [NSThread sleepForTimeInterval:0.01];
         SGLocalFileSaveEdit(uri, @{@"title": @"One More Time ", @"artist": @"Daft Punk"}, nil, YES);
         CHECK([SGLocalFileLyricsKey(uri) isEqualToString:renamed]);
-        SGLocalFileSaveEdit(uri, @{@"title": @"One More Time"}, square(), YES);
+        SGLocalFileSaveEdit(uri, @{@"title": @"One More Time"}, SGLocalFileCoverData(square()), YES);
         CHECK([SGLocalFileLyricsKey(uri) isEqualToString:renamed]);
-        CHECK(![NSFileManager.defaultManager fileExistsAtPath:cover]);   // the replaced cover is gone
+        CHECK(![NSFileManager.defaultManager fileExistsAtPath:cover]);
         cover = SGLocalFileCoverPath(SGLocalFileEditFor(uri));
 
-        // Another rename, another key.
         [NSThread sleepForTimeInterval:0.01];
         SGLocalFileSaveEdit(uri, @{@"title": @"One More Time (Live)"}, nil, YES);
         NSString *again = SGLocalFileLyricsKey(uri);
@@ -68,6 +77,11 @@ int main(void) {
         SGLocalFileSaveEdit(uri, @{}, nil, NO);
         CHECK(!SGLocalFileEditFor(uri) && ![NSFileManager.defaultManager fileExistsAtPath:cover]);
         CHECK(!SGLocalFileInfo(@"spotify:local:too:few:parts"));
+
+        // The log says of a local file that it is one, and no more; a song's address stays whole.
+        NSString *line = SGLogLine([NSString stringWithFormat:@"lyrics: %@#2 ends with none (%@)", uri, uri]);
+        CHECK([line isEqualToString:@"lyrics: spotify:local:(file) ends with none (spotify:local:(file)"]);
+        CHECK([SGLogLine(@"play spotify:track:4uLU6hMCjMI75M1A2tKUQC") isEqualToString:@"play spotify:track:4uLU6hMCjMI75M1A2tKUQC"]);
         printf("local files: all checks passed\n");
     }
     return 0;

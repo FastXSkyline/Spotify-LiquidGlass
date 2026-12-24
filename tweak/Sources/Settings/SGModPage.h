@@ -1,8 +1,8 @@
 // A page of sections of rows, the shape of every feature's settings page.
 #import "SGPage.h"
 
-// A row is a switch when it has a key, a link to another page when it has a page and a slider when it has
-// a number. A flag row
+// A row is a switch when it has a key, a link to another page when it has a page, a slider when it has
+// a number and a strip of picture cards when it has a picture. A flag row
 // switches one of Spotify's remote-config flags: on forces it (off for a forceOff row, which is how
 // a flag Spotify ships on is turned off), the switch off leaves Spotify's own value. A row
 // with a value reads one out on the right and is asked again while the page is open; a page row
@@ -11,6 +11,8 @@
 @interface SGModRow : NSObject
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy) NSString *subtitle;
+// The subtitle is in the app language already (SGL on a format, then filled in), so it is shown as it is.
+@property (nonatomic) BOOL subtitleTranslated;
 @property (nonatomic, copy) NSString *key;
 @property (nonatomic) BOOL defaultOn;
 @property (nonatomic) BOOL flag;
@@ -35,6 +37,9 @@
 @property (nonatomic) BOOL inverted;
 // An ⓘ button beside the row's switch, whose tap reads this out under the row's title.
 @property (nonatomic, copy) NSString *info;
+// What a switch row changes, drawn: its ⓘ shows the two pictures, Off and On, in place of `info`, and a tap on one
+// sets the switch.
+@property (nonatomic, copy) UIImage *(^looks)(BOOL on, CGSize size);
 // The row shows only while this answers YES, asked again whenever a switch on the page is flipped, the
 // page comes back from a choice's list or it is told to (-refreshVisibility): the row fades in or out where
 // it sits. Nil shows it always. A row that only waits on a switch takes `waitsOn` instead.
@@ -42,7 +47,16 @@
 // The key of a switch row on the same page this row works under: while that switch is off the row stays
 // where it is, grayed out, and a tap on it nudges the switch.
 @property (nonatomic, copy) NSString *waitsOn;
+// Spotify runs with what the switch or the choice held at launch, so a change counts in the restart bar (SGRestartBar.h).
+// Set for every row of a page or a section whose note is SGRestartNote but those that apply at once; a flag row always
+// counts. Whatever else writes such a setting (a menu row's block, a page of its own) calls SGRestartWillChange itself.
+@property (nonatomic) BOOL needsRestart;
+@property (nonatomic) BOOL appliesAtOnce;
+// Runs just before a switch row or a choice row stores a pick, for a setting that applies at once but for a part of it
+// read at launch: it calls SGRestartWillChange with that part, so only a change to that part counts.
+@property (nonatomic, copy) void (^willChange)(void);
 // A choice row's: a line under each name in its list, in the same order, and what runs once one is stored.
+// A picture row shows the picked one's under its cards, in the room of the longest, so a pick moves no row.
 @property (nonatomic, copy) NSArray<NSString *> *choiceNotes;
 @property (nonatomic, copy) NSString *choiceFooter;   // under a choice row's list
 @property (nonatomic, copy) void (^chosen)(NSInteger index);
@@ -52,8 +66,27 @@
 @property (nonatomic, copy) double (^number)(void);
 @property (nonatomic, copy) void (^setNumber)(double value);
 @property (nonatomic, copy) NSString *(^format)(double value);
+// The number that changes nothing, when it is not at an end: a dot under the track marks it, and the thumb catches there.
+@property (nonatomic, copy) NSNumber *neutral;
 // A menu row's (SGMenuRow): the names its pull-down menu offers, the current one being whichever `value` reads.
 @property (nonatomic, copy) NSArray<NSString *> *menu;
+// A drawing at the leading edge of a switch, choice or menu row, in place of its symbol.
+@property (nonatomic, copy) UIImage *(^thumbnail)(CGSize size);
+// A picture row's (SGPictureRow), with `segments`, `segmentIndex` and `setSegmentIndex`: the drawing on each card.
+@property (nonatomic, copy) UIImage *(^picture)(NSInteger index, CGSize size);
+// A picture row whose pictures are app icons: small squares with a home screen icon's corners, their names in small type.
+@property (nonatomic) BOOL iconPictures;
+// `picture` is slow to draw and safe off the main thread: the page opens at once and each card fills in as it is drawn.
+@property (nonatomic) BOOL slowPicture;
+// The size of a picture row's pictures, in place of the one its width gives: small swatches.
+@property (nonatomic) CGSize pictureSize;
+// What a picture row's drawings follow besides their index: each is drawn again when this answers something new.
+@property (nonatomic, copy) NSString *(^pictureState)(void);
+// What `thumbnail` and `picture` have drawn for this row, so each is drawn once.
+@property (nonatomic, readonly) NSMutableDictionary<NSString *, UIImage *> *drawn;
+// The row's own cell, asked for each time the row is drawn, in place of everything else the page would draw. The cell
+// sizes itself with constraints.
+@property (nonatomic, copy) UITableViewCell *(^cell)(UITableView *table);
 // A small rounded square of this color before the row's value.
 @property (nonatomic, copy) UIColor *(^swatch)(void);
 // A segmented row's (SGSegmentRow): its segment names, index getter and setter, and optional color picker action.
@@ -64,10 +97,17 @@
 // One of a few rows picked from on the page itself (an action row each): a checkmark against it while this answers
 // YES, read as the row is drawn, so its action reloads the table.
 @property (nonatomic, copy) BOOL (^checked)(void);
+// A page row's "New" capsule right after its title, shown while this answers YES (asked as the row is drawn; a row
+// whose value and chevron leave it no room beside the title shows none). `opened` runs when a tap opens the row's page,
+// not when search builds the page to index it.
+@property (nonatomic, copy) BOOL (^isNew)(void);
+@property (nonatomic, copy) void (^opened)(void);
 @end
 
 @interface SGModSection : NSObject
 @property (nonatomic, copy) NSString *title;
+// What the settings search calls the section in place of its heading, for rows whose names say too little alone.
+@property (nonatomic, copy) NSString *searchTitle;
 @property (nonatomic, copy) NSArray<SGModRow *> *rows;
 @property (nonatomic, copy) NSString *footer;
 @end
@@ -76,6 +116,8 @@
 - (instancetype)initWithTitle:(NSString *)title intro:(NSString *)intro sections:(NSArray<SGModSection *> *)sections footer:(NSString *)footer;
 // Asks every row's `visible` again, after something other than a switch on the page changed what it reads.
 - (void)refreshVisibility;
+// Reads the rows' values in view again now, not at the page's next second.
+- (void)readValues;
 // Rows draw their symbol on a colored tile; off, the default, they show none. Mod Settings' main page has them.
 @property (nonatomic) BOOL tiles;
 // The root settings search reads the same descriptors the page draws, without loading its view.
@@ -83,9 +125,22 @@
 - (void)replaceSettingsSections:(NSArray<SGModSection *> *)sections;
 - (void)revealSettingRow:(SGModRow *)row;
 - (void)updateSettingsInsets;
+
+// The page opens with `preview`, and `below` under it in the same header; called from -viewDidLoad. The preview then
+// stays under the navigation bar while the rows go under it and fade, and only `below` scrolls away. It scrolls away
+// too where it is much more than half the room between the bars (landscape, a small screen, a large text size), and while
+// VoiceOver or Switch Control moves through the rows, which would stop behind it.
+- (void)leadWithPreview:(UIView *)preview below:(NSArray<UIView *> *)below;
+// Rings what a row just changed in the preview, for a moment: `part` is asked for its view once the change is drawn, and
+// may answer nil. Another call before then takes its place.
+- (void)ringInPreview:(UIView *(^)(void))part;
+// Lays the header out at `width` and answers its height, asked on every layout pass. As it is, the preview alone, from
+// edge to edge with the table's side margins as its own, at the height of its -sizeThatFits:.
+- (CGFloat)layOutHeaderForWidth:(CGFloat)width;
 @end
 
-// The intro of every page whose switches the hooks read at launch.
+// Given as the intro of a page, or the footer of a section, whose switches the hooks read at launch: every row in it
+// counts in the restart bar. It is a mark and is not shown.
 extern NSString *const SGRestartNote;
 
 SGModRow *SGSwitchRow(NSString *title, NSString *subtitle, NSString *key);   // on until switched off
@@ -95,8 +150,6 @@ SGModRow *SGHideRow(NSString *title, NSString *subtitle, NSString *key);     // 
 SGModRow *SGShownRow(NSString *title, NSString *subtitle, NSString *hideKey);
 // A switch for something the mod adds rather than takes away: off until it is asked for.
 SGModRow *SGOptionRow(NSString *title, NSString *subtitle, NSString *key);
-// A switch whose work is not finished: turning it on says so first, and offers the repo.
-SGModRow *SGUnstableRow(NSString *title, NSString *subtitle, NSString *key, NSString *warning);
 SGModRow *SGFlagRow(NSString *title, NSString *key);   // forces one of Spotify's flags on
 SGModRow *SGKillRow(NSString *title, NSString *key);   // forces a flag Spotify ships on off
 SGModRow *SGStatRow(NSString *title, NSString *(^value)(void));
@@ -117,6 +170,11 @@ SGModRow *SGSliderRow(NSString *title, NSString *subtitle, double minimum, doubl
 // A setting picked from a segmented control under the row's title, with an optional color swatch button.
 SGModRow *SGSegmentRow(NSString *title, NSString *subtitle, NSArray<NSString *> *segments,
                        NSInteger (^get)(void), void (^set)(NSInteger index));
+// A setting with a few looks, picked by its picture: the title over one card for each choice, `picture` drawn on
+// it and its name under it, a ring round the one `get` answers. Two to four fit across the smallest iPhone; more
+// scroll sideways. A tap stores through `set`; a row that needs a restart is counted without `set` doing it.
+SGModRow *SGPictureRow(NSString *title, NSArray<NSString *> *choices, NSInteger (^get)(void), void (^set)(NSInteger index),
+                       UIImage *(^picture)(NSInteger index, CGSize size));
 // A setting picked from a short list without leaving the page: the value is a button whose pull-down menu
 // lists `choices`, a checkmark against the one `value` reads, and picking one runs `chosen` with its index,
 // after which the page reads every row again.
@@ -133,5 +191,7 @@ SGModSection *SGNotedSection(NSString *title, NSArray<SGModRow *> *rows, NSStrin
 SGModRow *SGWithSymbol(SGModRow *row, NSString *symbol);
 // The same on a tile of `color`, the way Settings colors the icon of each of its rows.
 SGModRow *SGWithTile(SGModRow *row, NSString *symbol, UIColor *color);
+SGModRow *SGNeedsRestart(SGModRow *row);
+SGModRow *SGAppliesAtOnce(SGModRow *row);
 
 BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections);

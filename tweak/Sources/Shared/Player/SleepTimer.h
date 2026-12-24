@@ -6,7 +6,8 @@
 // (Shared/LiveActivity), and the card reads it back.
 //
 // It lasts until it is up or canceled, or Spotify quits; nothing is stored but the fade's length. While one
-// is set a timer checks it four times a second, on the main thread, playing or paused.
+// is set a timer checks it on the main thread, playing or paused: four times a second once the fade is near. It is
+// a strict GCD timer, since the main run loop's own are throttled while the screen is off.
 //
 // Threading: main thread only.
 #import <Foundation/Foundation.h>
@@ -18,6 +19,7 @@ typedef NS_ENUM(NSInteger, SGSleepTimerMode) {
     SGSleepTimerAtTime,      // at SGSleepTimerEnd()
     SGSleepTimerEndOfTrack,  // just before the end of the track playing when it was set
     SGSleepTimerEndOfAlbum,  // just before the end of the last track of the album or playlist playing
+    SGSleepTimerEndOfChapter,// just before the end of the podcast chapter playing when it was set
 };
 
 // The fade's length, an index into SGSleepTimerFadeNames() (Live Activity page, Sleep timer section). Read
@@ -38,8 +40,23 @@ NSDate *SGSleepTimerEnd(void);
 // Sets a timer up `seconds` from now (SGSleepTimerAtTime, `seconds` then counting) or at the end of the
 // track or the album (`seconds` ignored), in place of any set before. SGSleepTimerOff cancels.
 void SGSetSleepTimer(SGSleepTimerMode mode, NSTimeInterval seconds);
+// Gives an in-flight async clear of Spotify's native timer a short grace period so it cannot cancel ours.
+void SGSleepTimerNoteNativeCleared(void);
+// The mod is about to skip a segment by itself: End of chapter pauses if that passes the chapter's end, where it
+// follows the listener's own seek into the next one.
+void SGSleepTimerNoteSkip(void);
 // Moves an SGSleepTimerAtTime timer's end `seconds` on; starts one from now when none is set or another kind is.
 void SGSleepTimerAdd(NSTimeInterval seconds);
+
+// A strict timer that calls `check` on the main thread each time SGSleepTimerCheckIn says, once; canceled with
+// dispatch_source_cancel.
+dispatch_source_t SGSleepTimerMake(dispatch_block_t check);
+void SGSleepTimerCheckIn(dispatch_source_t timer, NSTimeInterval seconds);
+// How long the next check can wait: a quarter second once the fade is within a second, 5 s at most before that, and
+// for a time still far off until just before the longest fade. `left` is the time to the pause, negative while it is
+// not in sight. Seconds `ofTrack` pass faster at speed, and the speed can rise with no state report (a hold on the
+// cover), so those are waited for as at the fastest speed. A state report brings a check back (the timers' observers).
+NSTimeInterval SGSleepTimerWait(NSTimeInterval left, NSTimeInterval fade, BOOL ofTrack);
 
 // What the timer goes by, here for harness/sleep-timer to check on the Mac.
 //

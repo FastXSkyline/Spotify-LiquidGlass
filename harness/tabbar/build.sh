@@ -5,6 +5,9 @@ SRC=${SRC:-$(cd "$(dirname "$0")/../../tweak/Sources" && pwd)}
 OUT=$(dirname "$0")/build
 rm -rf "$OUT"; mkdir -p "$OUT/gen" "$OUT/TabBarHarness.app"
 
+# The wide card's size rule, run here on the Mac.
+clang -I"$SRC/Redesigned/Navbar" "$(dirname "$0")/wide-card-check.c" -lm -o "$OUT/wide-card-check" && "$OUT/wide-card-check"
+
 for f in Shared/Navigation/Links.x Redesigned/Navbar/TabBar.x Redesigned/Navbar/TabBarMinimize.x Redesigned/NowPlayingBar/NowPlayingBar.x; do
     name=$(basename "$f" .x)
     "$THEOS/bin/logos.pl" -c generator=internal "$SRC/$f" > "$OUT/gen/$name.m"
@@ -14,13 +17,13 @@ SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 xcrun -sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator -fobjc-arc -g -O0 \
     -I"$SRC" -I"$SRC/Redesigned/Navbar" -I"$SRC/Redesigned/NowPlayingBar" -I"$SRC/Shared/Navigation" -I"$OUT/gen" -isysroot "$SDK" \
     -Wno-deprecated-declarations \
-    "$(dirname "$0")/main.m" "$(dirname "$0")/stubs.m" "$(dirname "$0")/touch.m" \
+    "$(dirname "$0")/../app-stubs.m" "$(dirname "$0")/main.m" "$(dirname "$0")/stubs.m" "$(dirname "$0")/touch.m" \
     "$OUT"/gen/*.m \
     "$SRC"/Core/SGLog.m "$SRC"/Core/SGPrefs.m "$SRC"/Core/SGViewTree.m "$SRC"/Core/SGGlass.m "$SRC"/Core/SGLegacyGlass.m "$SRC"/Core/SGGlassTouch.m \
     "$SRC"/Core/SGBackdrop.m "$SRC"/Core/SGFlagForce.m "$SRC"/Core/SGUIMode.m \
-    "$SRC"/Redesigned/Kit/SGRTokens.m "$SRC"/Redesigned/Kit/SGRGlass.m "$SRC"/Redesigned/Kit/SGRPass.m \
-    "$SRC"/Redesigned/Navbar/NavbarLayout.m "$SRC"/Redesigned/Navbar/TabBarRoom.m "$SRC"/Shared/Navigation/TabIcons.m "$SRC"/Settings/SGMarquee.m \
-    -framework UIKit -framework IOKit -framework QuartzCore -framework CoreGraphics -framework Foundation \
+    "$SRC"/Redesigned/Kit/SGRTokens.m "$SRC"/Redesigned/Kit/SGRGlass.m "$SRC"/Redesigned/Kit/SGRPass.m "$SRC"/Redesigned/Kit/SGRGlyph.m \
+    "$SRC"/Redesigned/Navbar/NavbarLayout.m "$SRC"/Redesigned/Navbar/TabBarRoom.m "$SRC"/Redesigned/Navbar/TabBarColor.m "$SRC"/Redesigned/Navbar/NavbarTap.m "$SRC"/Shared/Haptics/TabHaptics.m "$SRC"/Shared/Navigation/TabIcons.m "$SRC"/Shared/Navigation/StockTabs.m "$SRC"/Shared/Navigation/BarTabs.m "$SRC"/Shared/Gestures/TapActionStore.m "$SRC"/Shared/Gestures/GestureZones.m "$SRC"/Settings/SGMarquee.m \
+    -framework UIKit -framework IOKit -framework QuartzCore -framework CoreGraphics -framework Foundation -framework Symbols \
     -o "$OUT/TabBarHarness.app/TabBarHarness"
 
 # iOS 27 ends an app without a scene delegate at launch, so the scene is named here.

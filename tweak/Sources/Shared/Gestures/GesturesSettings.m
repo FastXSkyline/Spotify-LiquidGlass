@@ -12,7 +12,7 @@ static NSString *cellLabel(SGGestureAction action) {
     if (action == SGGestureSeekBack) return [NSString stringWithFormat:@"−%gs", SGGestureStep()];
     if (action == SGGestureSeekForward) return [NSString stringWithFormat:@"+%gs", SGGestureStep()];
     NSArray<NSString *> *names = SGGestureActionNames();
-    return action >= 0 && action < (NSInteger)names.count ? names[(NSUInteger)action] : @"";
+    return action >= 0 && action < (NSInteger)names.count ? SGL(names[(NSUInteger)action]) : @"";
 }
 
 #pragma mark - the preview
@@ -76,7 +76,8 @@ static NSString *cellLabel(SGGestureAction action) {
     [super layoutSubviews];
     CGFloat height = self.bounds.size.height;
     CGFloat width = height * kPreviewRatio;
-    _frame.frame = CGRectMake((self.bounds.size.width - width) / 2, 0, width, height);
+    UIEdgeInsets sides = SGPageColumnSides(self);
+    _frame.frame = CGRectMake((self.bounds.size.width + sides.left - sides.right - width) / 2, 0, width, height);
 
     NSInteger columns, rows;
     SGGestureGrid(&columns, &rows);
@@ -107,7 +108,7 @@ static NSString *cellLabel(SGGestureAction action) {
 
 - (instancetype)init {
     if (!(self = [super initWithStyle:UITableViewStyleInsetGrouped])) return nil;
-    self.title = @"Gestures";
+    self.title = SGL(@"Gestures");
     return self;
 }
 
@@ -144,18 +145,21 @@ static NSString *cellLabel(SGGestureAction action) {
 
 - (void)pickActionFor:(NSInteger)cell {
     NSArray<NSString *> *names = SGGestureActionNames();
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Double tap here"
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:SGL(@"Double tap here")
                                                                   message:nil
                                                            preferredStyle:UIAlertControllerStyleActionSheet];
     [names enumerateObjectsUsingBlock:^(NSString *name, NSUInteger index, BOOL *stop) {
-        [sheet addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [sheet addAction:[UIAlertAction actionWithTitle:SGL(name) style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             SGSetGestureZone(cell, (SGGestureAction)index);
             [self refresh];
         }]];
     }];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = _grid;
-    sheet.popoverPresentationController.sourceRect = _grid.bounds;
+    [sheet addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    // Over the middle of the page: hung from the grid, the list had room for all but its last rows and did not show it.
+    sheet.popoverPresentationController.sourceView = self.view.window;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.window.bounds), CGRectGetMidY(self.view.window.bounds), 0, 0);
+    sheet.popoverPresentationController.permittedArrowDirections = 0;
+    SGPresentDark(sheet);
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
@@ -186,10 +190,11 @@ static NSString *cellLabel(SGGestureAction action) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
-    UITableViewCell *cell = SGDequeueCell(table, @"gesture");
+    // The choice rows set their own traits, so they keep cells of their own that no other row resets.
+    UITableViewCell *cell = SGDequeueCell(table, path.section == 1 || path.section == 2 ? @"gestureChoice" : @"gesture");
     switch (path.section) {
         case 0: {
-            SGFillCell(cell, @"Double tap the player", @"Tap a cell to set it", nil, nil);
+            SGFillCell(cell, SGL(@"Double tap the player"), SGL(@"Tap a cell to set it"), nil, nil);
             UISwitch *toggle = [UISwitch new];
             toggle.onTintColor = SGGreen();
             toggle.on = SGFlag(SGKeyGestures, NO);
@@ -200,19 +205,15 @@ static NSString *cellLabel(SGGestureAction action) {
         case 1:
         case 2: {
             BOOL split = path.section == 1;
-            NSString *title = split ? SGGestureSplitNames()[(NSUInteger)path.row]
-                                    : [NSString stringWithFormat:@"%@ seconds", SGGestureStepChoices()[(NSUInteger)path.row]];
+            NSString *title = split ? SGL(SGGestureSplitNames()[(NSUInteger)path.row])
+                                    : [NSString stringWithFormat:SGL(@"%@ seconds"), SGGestureStepChoices()[(NSUInteger)path.row]];
             SGFillCell(cell, title, nil, nil, nil);
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-            if (path.row == (split ? SGGestureSplit() : SGGestureStepChoice())) {
-                UIImageView *tick = SGSymbolView(@"checkmark", 13, UIImageSymbolWeightSemibold, 16);
-                tick.tintColor = SGGreen();
-                cell.accessoryView = tick;
-            }
+            SGCheckCell(cell, path.row == (split ? SGGestureSplit() : SGGestureStepChoice()), SGGreen());
             break;
         }
         default:
-            SGFillCell(cell, @"Start over", nil, nil, @"arrow.uturn.backward");
+            SGFillCell(cell, SGL(@"Start over"), nil, nil, @"arrow.uturn.backward");
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             break;
     }

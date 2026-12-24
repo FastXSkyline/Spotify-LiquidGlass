@@ -43,7 +43,6 @@ UIButton *SGOnboardingButton(NSString *title) {
 
 #pragma mark - the choice
 
-// A card's row: a symbol on a dim square, a name over a line of small gray text, and an accessory at the end.
 static UIStackView *cardRow(NSString *symbol, NSString *title, NSString *subtitle, UIView *accessory) {
     UIImageView *icon = SGSymbolView(symbol, 17, UIImageSymbolWeightSemibold, 36);
     icon.tintColor = UIColor.whiteColor;
@@ -100,6 +99,7 @@ static UIView *tipsCard(NSArray<UIView *> *rows) {
 // One of the two looks, as a glass card: symbol, name, a line on what it brings, and a check
 // when it is the one picked. With an accessory instead, the card is a row for it (the ads switch).
 @interface SGLookCard : UIControl
+- (void)useSharedGlass;
 - (instancetype)initWithSymbol:(NSString *)symbol title:(NSString *)title subtitle:(NSString *)subtitle;
 - (instancetype)initWithSymbol:(NSString *)symbol title:(NSString *)title subtitle:(NSString *)subtitle accessory:(UIView *)accessory;
 @end
@@ -107,6 +107,7 @@ static UIView *tipsCard(NSArray<UIView *> *rows) {
 @implementation SGLookCard {
     SGGlassView *_glass;
     UIImageView *_check;
+    BOOL _sharedGlass;
 }
 
 - (instancetype)initWithSymbol:(NSString *)symbol title:(NSString *)title subtitle:(NSString *)subtitle {
@@ -140,7 +141,23 @@ static UIView *tipsCard(NSArray<UIView *> *rows) {
         [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:16],
         [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-16],
     ]];
+    // A card with the check is one element for VoiceOver, read as its name with the line under it as the hint;
+    // a card with an accessory is set up by the page that owns the accessory.
+    if (!accessory) {
+        self.isAccessibilityElement = YES;
+        self.accessibilityLabel = title;
+        self.accessibilityHint = subtitle;
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+    }
     return self;
+}
+
+- (void)useSharedGlass {
+    _sharedGlass = YES;
+    _glass.hidden = YES;
+    self.layer.cornerRadius = 0;
+    self.layer.borderWidth = 0;
+    self.clipsToBounds = NO;
 }
 
 - (void)setSelected:(BOOL)selected {
@@ -148,7 +165,8 @@ static UIView *tipsCard(NSArray<UIView *> *rows) {
     _check.image = [UIImage systemImageNamed:selected ? @"checkmark.circle.fill" : @"circle"
                            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular]];
     _check.tintColor = selected ? SGGreen() : SGGrey();
-    self.layer.borderWidth = selected ? 2 : 0;
+    self.layer.borderWidth = selected && !_sharedGlass ? 2 : 0;
+    if (_check) self.accessibilityTraits = UIAccessibilityTraitButton | (selected ? UIAccessibilityTraitSelected : 0);
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
@@ -317,11 +335,11 @@ static const CGFloat kLogoRadius = 22;
 @interface SGOnboardingController : UIViewController
 @end
 
-// A symbol and a line of small gray text, the note under a card.
 static UIStackView *noteLine(UIImageView *icon, UILabel *text) {
     text.font = [UIFont systemFontOfSize:13];
     text.textColor = SGGrey();
     text.numberOfLines = 0;
+    [text setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     [text setContentHuggingPriority:UILayoutPriorityDefaultLow - 1 forAxis:UILayoutConstraintAxisHorizontal];
     UIStackView *line = [[UIStackView alloc] initWithArrangedSubviews:@[icon, text]];
     line.alignment = UIStackViewAlignmentTop;
@@ -341,8 +359,10 @@ static BOOL adFree(void) {
 
 @implementation SGOnboardingController {
     SGTourLogo *_logo;
-    SGLookCard *_redesigned, *_legacy, *_adsCard, *_sponsorBlockCard;
-    UISwitch *_ads, *_sponsorBlock;
+    SGLookCard *_redesigned, *_legacy, *_adsCard, *_sponsorBlockCard, *_legacyGlassCard;
+    UISwitch *_ads, *_sponsorBlock, *_legacyGlass;
+    UIView *_legacyGlassRow;
+    SGGlassView *_redesignGroupGlass;
     UIStackView *_column;
     UIView *_splitTip;   // the redesign's; the lyrics tip's line changes with the look too
     UILabel *_lyricsTip;
@@ -381,7 +401,7 @@ static BOOL adFree(void) {
 
     UIStackView *note = [[UIStackView alloc] initWithArrangedSubviews:@[line, _report]];
     note.axis = UILayoutConstraintAxisVertical;
-    note.alignment = UIStackViewAlignmentLeading;
+    note.alignment = UIStackViewAlignmentFill;
     note.spacing = 2;
     note.layoutMargins = UIEdgeInsetsMake(4, 4, 0, 4);
     note.layoutMarginsRelativeArrangement = YES;
@@ -409,13 +429,13 @@ static BOOL adFree(void) {
     _splitTip.hidden = !_redesigned.selected;
     _lyricsTip.text = [(_redesigned.selected ? @"A live preview of the look, the sources in order, and lyrics even where Spotify has none."
                                              : @"The sources in order, and lyrics even where Spotify has none.")
-                       stringByAppendingString:@"\nMod Settings > Lyrics"];
+                       stringByAppendingString:@"\nVitrine settings > Lyrics"];
 }
 
 // What people miss in Mod Settings, as pointers only: the tour has no way into a page but holding Home.
 - (UIView *)tipsView {
     UIStackView *split = cardRow(@"rectangle.split.2x1", @"Split Tabs",
-                                 @"Any tab, Queue for one, on a bar of its own at the trailing end.\nMod Settings > Tab bar > Split Tabs", nil);
+                                 @"Any tab, Queue for one, on a bar of its own at the trailing end.\nVitrine settings > Tab bar > Split Tabs", nil);
     _splitTip = split;
     UIStackView *lyrics = cardRow(@"quote.bubble", @"Lyrics", @"", nil);
     // The row's text stack is its last arranged view, the gray line that stack's; updateNote writes the look's.
@@ -424,9 +444,9 @@ static BOOL adFree(void) {
     if (@available(iOS 17.0, *)) liveActivity = YES;
     UIStackView *airPods = cardRow(@"airpods.pro", liveActivity ? @"AirPods gestures, Live Activity" : @"AirPods gestures",
                                    liveActivity ? @"Nod twice or shake your head to control the music, with a chime; and the track on the "
-                                                  @"lock screen. Either look.\nMod Settings > AirPods gestures, Live Activity"
+                                                  @"lock screen. Either look.\nVitrine settings > AirPods gestures, Live Activity"
                                                 : @"Nod twice or shake your head to control the music, with a chime. Either look."
-                                                  @"\nMod Settings > AirPods gestures", nil);
+                                                  @"\nVitrine settings > AirPods gestures", nil);
     return tipsCard(@[split, lyrics, airPods]);
 }
 
@@ -453,14 +473,50 @@ static BOOL adFree(void) {
     _legacy = [[SGLookCard alloc] initWithSymbol:@"slider.horizontal.3" title:@"Legacy" subtitle:@"More options, still looks like Spotify."];
     for (SGLookCard *card in @[_redesigned, _legacy]) [card addTarget:self action:@selector(picked:) forControlEvents:UIControlEventTouchUpInside];
     // The first launch offers the redesign where it is at home; below iOS 26 it waits to be asked for.
-    // The tour again from the Mod page shows the stored look.
+    // The tour again from the About page shows the stored look.
     BOOL redesigned = SGFlag(SGKeyOnboardingSeen, NO) ? SGRedesignedUIStored() : glass;
     _redesigned.selected = redesigned;
     _legacy.selected = !redesigned;
     _note = [self noteView];
+    // The material is a choice only on older systems. Keep the pending
+    // switch value when switching between looks; commit it on Finish only.
+    if (!glass) {
+        BOOL supported = SGLegacyGlassAvailable();
+        _legacyGlass = [UISwitch new];
+        _legacyGlass.onTintColor = SGGreen();
+        // On a replay the switch shows what is stored (off unless set), so Finish changes nothing by itself.
+        _legacyGlass.on = supported && SGFlag(SGKeyLegacyGlass, !SGFlag(SGKeyOnboardingSeen, NO));
+        _legacyGlass.enabled = supported;
+        NSString *subtitle = supported ? @"Liquid Glass styling on older iOS versions." : @"Unavailable on this device. Plain blur will be used.";
+        _legacyGlassCard = [[SGLookCard alloc] initWithSymbol:@"drop.fill" title:@"Liquid Glass" subtitle:subtitle accessory:_legacyGlass];
+        _legacyGlassCard.isAccessibilityElement = YES;
+        _legacyGlassCard.accessibilityLabel = @"Liquid Glass";
+        _legacyGlassCard.accessibilityHint = subtitle;
+        _legacyGlassCard.accessibilityValue = _legacyGlass.on ? @"On" : @"Off";
+        _legacyGlassCard.enabled = supported;
+        if (@available(iOS 17.0, *)) _legacyGlassCard.accessibilityTraits = UIAccessibilityTraitToggleButton;
+        else _legacyGlassCard.accessibilityTraits = UIAccessibilityTraitButton;
+        if (!supported) _legacyGlassCard.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
+        [_legacyGlassCard addTarget:self action:@selector(toggleLegacyGlass) forControlEvents:UIControlEventTouchUpInside];
+        // Hide the wrapper rather than the card: the stack's zero-height
+        // constraint must not fight the card's required icon/insets.
+        _legacyGlassRow = [UIView new];
+        _legacyGlassRow.clipsToBounds = YES;
+        _legacyGlassCard.translatesAutoresizingMaskIntoConstraints = NO;
+        [_legacyGlassRow addSubview:_legacyGlassCard];
+        NSLayoutConstraint *bottom = [_legacyGlassCard.bottomAnchor constraintEqualToAnchor:_legacyGlassRow.bottomAnchor];
+        bottom.priority = UILayoutPriorityRequired - 1;
+        [NSLayoutConstraint activateConstraints:@[
+            [_legacyGlassCard.topAnchor constraintEqualToAnchor:_legacyGlassRow.topAnchor],
+            [_legacyGlassCard.leadingAnchor constraintEqualToAnchor:_legacyGlassRow.leadingAnchor],
+            [_legacyGlassCard.trailingAnchor constraintEqualToAnchor:_legacyGlassRow.trailingAnchor], bottom
+        ]];
+        _legacyGlassRow.hidden = !redesigned;
+        _legacyGlassRow.alpha = redesigned ? 1 : 0;
+    }
 
     // Spotify without its ads: one switch for Hide ads, Hide upsells and Spoof Premium. Off leaves each as it
-    // is; the tour again shows on only while all three are. They are read at launch, so on ends in a restart.
+    // is; the tour again shows on only while all three are.
     _ads = [UISwitch new];
     _ads.onTintColor = SGGreen();
     _ads.on = adFree();
@@ -497,7 +553,7 @@ static BOOL adFree(void) {
     UILabel *sponsorBlockText = [UILabel new];
     sponsorBlockText.text = @"Skips segments submitted by listeners to sponsor.ajay.app, with an Undo banner after each skip. "
                             @"Newer or less common episodes may not be marked yet. "
-                            @"Categories and behavior live in Mod Settings > Premium, ads & privacy.";
+                            @"Categories and behavior live in Vitrine settings > Premium, ads & privacy.";
     UIStackView *sponsorBlockNote = noteLine(SGSymbolView(@"info.circle.fill", 15, UIImageSymbolWeightSemibold, 22), sponsorBlockText);
     sponsorBlockNote.arrangedSubviews.firstObject.tintColor = SGGrey();
     sponsorBlockNote.layoutMargins = UIEdgeInsetsMake(4, 4, 0, 4);
@@ -509,7 +565,33 @@ static BOOL adFree(void) {
     tipsHeading.textColor = UIColor.whiteColor;
     UIView *tips = [self tipsView];
 
-    _column = [[UIStackView alloc] initWithArrangedSubviews:@[strip, heading, _redesigned, _legacy, _note, _adsCard, adsNote, _sponsorBlockCard, sponsorBlockNote, tipsHeading, tips]];
+    UIView *redesignGroup = _redesigned;
+    if (_legacyGlassRow) {
+        UIStackView *group = [[UIStackView alloc] initWithArrangedSubviews:@[_redesigned, _legacyGlassRow]];
+        group.axis = UILayoutConstraintAxisVertical;
+        group.spacing = 0;
+        // One outer glass pane and border; neither of its interactive rows
+        // draws a second rounded rectangle at the shared seam.
+        [_redesigned useSharedGlass];
+        [_legacyGlassCard useSharedGlass];
+        _redesignGroupGlass = [SGGlassView new];
+        _redesignGroupGlass.radius = kCardRadius;
+        _redesignGroupGlass.clipsToBounds = YES;
+        _redesignGroupGlass.layer.cornerRadius = kCardRadius;
+        _redesignGroupGlass.layer.cornerCurve = kCACornerCurveContinuous;
+        _redesignGroupGlass.layer.borderColor = SGGreen().CGColor;
+        _redesignGroupGlass.layer.borderWidth = redesigned ? 2 : 0;
+        group.translatesAutoresizingMaskIntoConstraints = NO;
+        [_redesignGroupGlass addSubview:group];
+        [NSLayoutConstraint activateConstraints:@[
+            [group.leadingAnchor constraintEqualToAnchor:_redesignGroupGlass.leadingAnchor],
+            [group.trailingAnchor constraintEqualToAnchor:_redesignGroupGlass.trailingAnchor],
+            [group.topAnchor constraintEqualToAnchor:_redesignGroupGlass.topAnchor],
+            [group.bottomAnchor constraintEqualToAnchor:_redesignGroupGlass.bottomAnchor]
+        ]];
+        redesignGroup = _redesignGroupGlass;
+    }
+    _column = [[UIStackView alloc] initWithArrangedSubviews:@[strip, heading, redesignGroup, _legacy, _note, _adsCard, adsNote, _sponsorBlockCard, sponsorBlockNote, tipsHeading, tips]];
     UIStackView *column = _column;
     column.axis = UILayoutConstraintAxisVertical;
     column.spacing = 12;
@@ -566,7 +648,7 @@ static BOOL adFree(void) {
     [self refresh];
 
     // The tour opens on the logo alone; the page waits under it until the reeds land.
-    _page = @[heading, _redesigned, _legacy, _note, _adsCard, adsNote, _sponsorBlockCard, sponsorBlockNote, tipsHeading, tips, _primary, footer];
+    _page = @[heading, redesignGroup, _legacy, _note, _adsCard, adsNote, _sponsorBlockCard, sponsorBlockNote, tipsHeading, tips, _primary, footer];
     [_logo prepare];
     BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
     for (UIView *view in _page) {
@@ -596,11 +678,23 @@ static BOOL adFree(void) {
 - (void)picked:(SGLookCard *)card {
     _redesigned.selected = card == _redesigned;
     _legacy.selected = card == _legacy;
-    [UIView animateWithDuration:0.25 animations:^{
+    [self.view layoutIfNeeded];
+    [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.25 delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        self->_redesignGroupGlass.layer.borderWidth = self->_redesigned.selected ? 2 : 0;
+        self->_legacyGlassRow.hidden = !self->_redesigned.selected;
+        self->_legacyGlassRow.alpha = self->_redesigned.selected ? 1 : 0;
         [self updateNote];
         self->_note.alpha = self->_note.hidden ? 0 : 1;
         [self.view layoutIfNeeded];
-    }];
+    } completion:nil];
+    [self refresh];
+}
+
+- (void)toggleLegacyGlass {
+    if (!_legacyGlass.enabled || !_redesigned.selected) return;
+    [_legacyGlass setOn:!_legacyGlass.on animated:YES];
+    _legacyGlassCard.accessibilityValue = _legacyGlass.on ? @"On" : @"Off";
     [self refresh];
 }
 
@@ -619,7 +713,8 @@ static BOOL adFree(void) {
 // The look and the ad switches are read at launch, so a choice that differs from the running one ends the
 // tour in a restart.
 - (BOOL)needsRestart {
-    return _redesigned.selected != SGRedesignedUI() || (_ads.on && !adFree());
+    BOOL glassChanged = _redesigned.selected && _legacyGlass.enabled && _legacyGlass.on != SGUseLegacyGlass();
+    return _redesigned.selected != SGRedesignedUI() || glassChanged || (_ads.on && !adFree());
 }
 
 - (void)refresh {
@@ -632,14 +727,16 @@ static BOOL adFree(void) {
 // Below iOS 26 the note above the button has said what the redesign risks there, so picking it and
 // going on is the warning accepted (SGSetRedesignedUI stores that).
 - (void)finish {
+    BOOL restart = self.needsRestart;
     SGSetEnabled(SGKeyOnboardingSeen, YES);
     SGSetRedesignedUI(_redesigned.selected);
+    if (_redesigned.selected && _legacyGlass.enabled) SGSetEnabled(SGKeyLegacyGlass, _legacyGlass.on);
     if (_ads.on) for (NSString *key in adKeys()) SGSetEnabled(key, YES);
     if (_sponsorBlock.on != SGHidden(SGKeySponsorBlockEnabled)) {
         SGSetEnabled(SGKeySponsorBlockEnabled, _sponsorBlock.on);
         SGSponsorBlockPreferencesDidChange();
     }
-    if (self.needsRestart) {
+    if (restart) {
         SGRestartSpotify();
         return;
     }
@@ -666,5 +763,6 @@ void SGShowOnboarding(void) {
     }
     SGOnboardingController *tour = [SGOnboardingController new];
     sg_tour = tour;
+    SGPresentDark(tour);
     [top presentViewController:tour animated:YES completion:nil];
 }

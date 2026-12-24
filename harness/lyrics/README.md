@@ -35,15 +35,15 @@ The fixtures are real TTML and LRC with every word swapped for filler of the sam
 Lines timed by the line light up whole; `-spotifyglass.lyricsSimulateWords 1` sweeps them on the
 estimate instead, as the Lyrics page's switch does. Untimed lyrics show every line lit, whatever `-at`.
 
-Run it on an iOS 26 simulator, by UDID: iOS 27 refuses an app without a scene delegate and crashes it
-at launch. `-dumpTo PATH` writes the dump to a file, for when `--console` shows nothing.
+Run it on an iOS 26 or later simulator, by UDID. `-dumpTo PATH` writes the dump to a file, for when
+`--console` shows nothing.
 
 A real file goes in with `-file /path/song.ttml`: the simulator reads the Mac's paths.
 
 `-perf LABEL` logs the view's per frame cost (its display link's `tick`) every 240 frames; run with
 `simctl launch --console` to read it. `-dump 1` prints the lines as read, with their pronunciations,
 translations and romanized readings, and quits. `-romanise 1` asserts the romanized readings
-(`Shared/Lyrics/Romanise.m`) and quits with the number that failed. `-openMenu 3` opens the pronunciation and translation menu three seconds in,
+(`Shared/Lyrics/Romanise.m`) and quits with the number that failed. `-openMenu 3` opens the corner button's menu three seconds in,
 `-toggleAt 3` switches both over as the menu would, and `-light 1` puts the window in light mode.
 
 A screen recording catches the motion: `simctl io <udid> recordVideo -f run.mp4`, then e.g.

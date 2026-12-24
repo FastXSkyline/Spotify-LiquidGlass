@@ -1,7 +1,14 @@
-// NowPlayingExtras.h says what this is and why it stores nothing of Spotify's.
 #import <dlfcn.h>
+#if __has_feature(ptrauth_calls)
+#import <ptrauth.h>
+#endif
+#import <mach-o/dyld.h>
+#import <mach-o/getsect.h>
+#import <mach-o/loader.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <os/lock.h>
+#import <string.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import "Core/SGCore.h"
 #import "Shared/Haptics/Haptics.h"
@@ -36,8 +43,8 @@ static void updateCenterClient(MPNowPlayingInfoCenter *center) {
 }
 
 // `stale` are an owner's old keys: the info the getter gives back can still carry them, and the hook puts
-// back only the extras that are current.
-static void resend(NSArray *stale) {
+// back only the extras that are current. `rate` is a new one from now on, or nil.
+static void resend(NSArray *stale, NSNumber *rate) {
     MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
     NSMutableDictionary *info = [center.nowPlayingInfo mutableCopy];
     if (!info) return;
@@ -45,6 +52,7 @@ static void resend(NSArray *stale) {
     @synchronized (sg_lock) {
         if (sg_clockAt > 0) info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @(sg_elapsed + sg_rate * (CFAbsoluteTimeGetCurrent() - sg_clockAt));
     }
+    if (rate) info[MPNowPlayingInfoPropertyPlaybackRate] = rate;
     center.nowPlayingInfo = info;
 }
 
@@ -56,7 +64,7 @@ void SGNowPlayingSetExtras(NSString *owner, NSDictionary *extras, NSString *titl
         sg_titles[owner] = extras.count ? title : nil;
     }
     if (extras.count) {
-        resend(old.allKeys ?: @[]);
+        resend(old.allKeys ?: @[], nil);
         return;
     }
     // Cleared, they are taken off if they are still on: the next track can have the same title, and then
@@ -64,15 +72,79 @@ void SGNowPlayingSetExtras(NSString *owner, NSDictionary *extras, NSString *titl
     NSDictionary *info = MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo;
     for (id key in old) {
         if (![info[key] isEqual:old[key]]) continue;
-        resend(old.allKeys);
+        resend(old.allKeys, nil);
         return;
     }
+}
+
+void SGNowPlayingSetElapsed(double seconds) {
+    @synchronized (sg_lock) {
+        if (!sg_clockAt) return;    // Spotify has sent no clock yet
+        sg_elapsed = seconds;
+        sg_clockAt = CFAbsoluteTimeGetCurrent();
+    }
+    resend(@[], nil);
+}
+
+void SGNowPlayingSetRate(double rate) {
+    @synchronized (sg_lock) {
+        if (!sg_clockAt || sg_rate <= 0 || fabs(rate - sg_rate) < 0.001) return;
+    }
+    resend(@[], @(rate));
+}
+
+NSNotificationName const SGNowPlayingCoverDidChangeNotification = @"SGNowPlayingCoverDidChange";
+
+// Eight by eight pixels of the picture, as one number.
+static NSString *markOf(CGImageRef image) {
+    uint32_t pixels[64] = {0};
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(pixels, 8, 8, 8, 32, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    if (!context) return @"";
+    CGContextSetInterpolationQuality(context, kCGInterpolationMedium);
+    CGContextDrawImage(context, CGRectMake(0, 0, 8, 8), image);
+    CGContextRelease(context);
+    uint64_t hash = 14695981039346656037ull;
+    for (int i = 0; i < 64; i++) hash = (hash ^ pixels[i]) * 1099511628211ull;
+    return [NSString stringWithFormat:@"%016llx", hash];
+}
+
+UIImage *SGNowPlayingCover(NSString *title, NSString **mark) {
+    static __weak MPMediaItemArtwork *read;
+    static UIImage *cover;
+    static NSString *coverMark;
+    NSDictionary *info = MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo;
+    MPMediaItemArtwork *artwork = info[MPMediaItemPropertyArtwork];
+    if (![info[MPMediaItemPropertyTitle] isEqual:title] || ![artwork isKindOfClass:MPMediaItemArtwork.class]) return nil;
+    if (artwork != read) {
+        UIImage *image = [artwork imageWithSize:CGSizeMake(600, 600)];
+        if (!image.CGImage) return nil;
+        read = artwork;
+        cover = image;
+        coverMark = markOf(image.CGImage);
+    }
+    if (mark) *mark = coverMark;
+    return cover;
+}
+
+// Under sg_lock: whether `info` has another artwork or title than the one before it.
+static BOOL coverMoved(NSDictionary *info) {
+    static __weak id last;
+    static NSString *lastTitle;
+    id artwork = info[MPMediaItemPropertyArtwork];
+    NSString *title = info[MPMediaItemPropertyTitle];
+    if (!artwork || (artwork == last && [title isEqual:lastTitle])) return NO;
+    last = artwork;
+    lastTitle = title;
+    return YES;
 }
 
 %hook MPNowPlayingInfoCenter
 - (void)setNowPlayingInfo:(NSDictionary *)info {
     updateCenterClient(self);
     NSMutableDictionary *added = nil;
+    BOOL moved;
     @synchronized (sg_lock) {
         if (info[MPNowPlayingInfoPropertyElapsedPlaybackTime]) {
             sg_elapsed = [info[MPNowPlayingInfoPropertyElapsedPlaybackTime] doubleValue];
@@ -87,34 +159,82 @@ void SGNowPlayingSetExtras(NSString *owner, NSDictionary *extras, NSString *titl
             if (!added) added = [NSMutableDictionary dictionary];
             [added addEntriesFromDictionary:sg_extras[owner]];
         }
+        if (added) {
+            NSMutableDictionary *withExtras = [info mutableCopy];
+            [withExtras addEntriesFromDictionary:added];
+            info = withExtras;
+        }
+        moved = coverMoved(info);
     }
-    if (!added) {
-        %orig;
-        return;
-    }
-    NSMutableDictionary *withExtras = [info mutableCopy];
-    [withExtras addEntriesFromDictionary:added];
-    %orig(withExtras);
+    %orig(info);
+    if (moved) dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:SGNowPlayingCoverDidChangeNotification object:nil];
+    });
 }
 %end
+
+typedef struct {
+    uintptr_t start, end;
+} SGTextRange;
+
+static BOOL isMediaCaller(void *returnAddress) {
+#if __has_feature(ptrauth_calls)
+    returnAddress = ptrauth_strip(returnAddress, ptrauth_key_return_address);
+#endif
+    uintptr_t addr = (uintptr_t)returnAddress;
+
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    static SGTextRange *ranges;
+    static uint32_t rangeCount, rangeCap, scannedImages;
+
+    os_unfair_lock_lock(&lock);
+    uint32_t count = _dyld_image_count();
+    if (count < scannedImages) {
+        rangeCount = 0;
+        scannedImages = 0;
+    }
+    if (count != scannedImages) {
+        for (uint32_t i = scannedImages; i < count; i++) {
+            const char *name = _dyld_get_image_name(i);
+            if (!name || !(strstr(name, "MediaRemote") ||
+                           strstr(name, "MediaPlayer") ||
+                           strstr(name, "MediaAccessibility") ||
+                           strstr(name, "AVFAudio") ||
+                           strstr(name, "AudioToolbox"))) continue;
+            const struct mach_header *hdr = _dyld_get_image_header(i);
+            if (!hdr || hdr->magic != MH_MAGIC_64) continue;
+            unsigned long size = 0;
+            uintptr_t start = (uintptr_t)getsegmentdata((const struct mach_header_64 *)hdr, SEG_TEXT, &size);
+            if (!start || !size) continue;
+            if (rangeCount == rangeCap) {
+                uint32_t nextCap = rangeCap ? rangeCap * 2 : 8;
+                SGTextRange *next = realloc(ranges, nextCap * sizeof(*ranges));
+                if (!next) continue;
+                ranges = next;
+                rangeCap = nextCap;
+            }
+            ranges[rangeCount++] = (SGTextRange){start, start + size};
+        }
+        scannedImages = count;
+    }
+    BOOL hit = NO;
+    for (uint32_t i = 0; i < rangeCount; i++) {
+        if (addr >= ranges[i].start && addr < ranges[i].end) {
+            hit = YES;
+            break;
+        }
+    }
+    os_unfair_lock_unlock(&lock);
+    return hit;
+}
 
 // Installed only under LiveContainer (%ctor): every other install keeps NSBundle and MediaRemote's clients as they are.
 %group SGLiveContainerHooks
 %hook NSBundle
 - (NSString *)bundleIdentifier {
-    if (self == NSBundle.mainBundle) {
-        Dl_info info = {0};
-        if (dladdr(__builtin_return_address(0), &info) && info.dli_fbase) {
-            const char *fname = info.dli_fname;
-            if (fname && (strstr(fname, "MediaRemote") ||
-                          strstr(fname, "MediaPlayer") ||
-                          strstr(fname, "MediaAccessibility") ||
-                          strstr(fname, "AVFAudio") ||
-                          strstr(fname, "AudioToolbox"))) {
-                NSBundle *host = SGHostBundle();
-                if (host.bundleIdentifier.length) return host.bundleIdentifier;
-            }
-        }
+    if (self == NSBundle.mainBundle && isMediaCaller(__builtin_return_address(0))) {
+        NSString *hostID = SGHostBundle().bundleIdentifier;
+        if (hostID.length) return hostID;
     }
     return %orig;
 }

@@ -1,4 +1,3 @@
-// Toast HUD for SponsorBlock skips with an Undo action and prompt skip banners.
 // Ported from EeveeSpotify Reincarnated (GPL-3.0) and Spot-SponsorBlock-Extension.
 #import "SGSponsorBlockToast.h"
 #import "SGSponsorBlock.h"
@@ -14,14 +13,18 @@
     UILabel *_label;
     UIButton *_actionButton;
     void (^_actionHandler)(void);
+    UIButton *_voteButton;
+    void (^_voteHandler)(void);
 }
 
 - (instancetype)initWithMessage:(NSString *)message
                     buttonTitle:(NSString *)buttonTitle
                   categoryColor:(UIColor *)categoryColor
-                         action:(void (^)(void))action {
+                         action:(void (^)(void))action
+                           vote:(void (^)(void))vote {
     if (!(self = [super initWithFrame:CGRectZero])) return nil;
     _actionHandler = [action copy];
+    _voteHandler = [vote copy];
 
     self.layer.cornerRadius = 20;
     self.layer.masksToBounds = YES;
@@ -61,6 +64,15 @@
     [_actionButton addTarget:self action:@selector(buttonTapped) forControlEvents:UIControlEventTouchUpInside];
     [_blur.contentView addSubview:_actionButton];
 
+    if (vote) {
+        _voteButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_voteButton setImage:[UIImage systemImageNamed:@"hand.thumbsup"] forState:UIControlStateNormal];
+        _voteButton.tintColor = UIColor.whiteColor;
+        _voteButton.accessibilityLabel = SGL(@"Vote on this segment");
+        [_voteButton addTarget:self action:@selector(voteTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_blur.contentView addSubview:_voteButton];
+    }
+
     UISwipeGestureRecognizer *swipeUp = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(swipedUp)];
     swipeUp.direction = UISwipeGestureRecognizerDirectionUp;
     [self addGestureRecognizer:swipeUp];
@@ -85,6 +97,10 @@
 
     CGFloat right = self.bounds.size.width - btnWidth - 6;
     _actionButton.frame = CGRectMake(right, 0, btnWidth, self.bounds.size.height);
+    if (_voteButton) {
+        right -= 44;
+        _voteButton.frame = CGRectMake(right, 0, 44, self.bounds.size.height);
+    }
 
     CGFloat maxLabelWidth = MAX(40, right - left - 8);
     CGSize labelSize = [_label sizeThatFits:CGSizeMake(maxLabelWidth, CGFLOAT_MAX)];
@@ -96,7 +112,7 @@
     CGFloat maxTotalWidth = size.width > 0 ? size.width : 340;
     CGSize buttonSize = [_actionButton sizeThatFits:CGSizeMake(120, CGFLOAT_MAX)];
     CGFloat btnWidth = MAX(56.0, buttonSize.width + 20.0);
-    CGFloat overhead = 14 + (_dotView ? 16 : 0) + 8 + btnWidth + 6;
+    CGFloat overhead = 14 + (_dotView ? 16 : 0) + 8 + btnWidth + 6 + (_voteButton ? 44 : 0);
     CGFloat maxLabelWidth = MAX(40, maxTotalWidth - overhead);
     CGSize labelSize = [_label sizeThatFits:CGSizeMake(maxLabelWidth, CGFLOAT_MAX)];
     CGFloat totalWidth = MIN(maxTotalWidth, MIN(labelSize.width, maxLabelWidth) + overhead);
@@ -113,8 +129,20 @@
     if (handler) handler();
 }
 
+- (void)voteTapped {
+    void (^handler)(void) = _voteHandler;
+    [SGSponsorBlockToast dismissImmediate:YES];
+    if (handler) handler();
+}
+
 - (void)swipedUp {
     [SGSponsorBlockToast dismissImmediate:NO];
+}
+
+// VoiceOver's two-finger scrub puts the toast away, as the swipe up does.
+- (BOOL)accessibilityPerformEscape {
+    [SGSponsorBlockToast dismissImmediate:NO];
+    return YES;
 }
 
 @end
@@ -168,7 +196,8 @@ static NSString *formatSegmentDuration(NSTimeInterval duration) {
           categoryColor:(UIColor *)categoryColor
             segmentUUID:(NSString *)segmentUUID
         displayDuration:(NSTimeInterval)displayDuration
-                 action:(void (^)(void))action {
+                 action:(void (^)(void))action
+                   vote:(void (^)(void))vote {
     void (^work)(void) = ^{
         [self dismissImmediate:YES];
 
@@ -178,7 +207,8 @@ static NSString *formatSegmentDuration(NSTimeInterval duration) {
         SGSponsorBlockToastView *toast = [[SGSponsorBlockToastView alloc] initWithMessage:message
                                                                               buttonTitle:buttonTitle
                                                                             categoryColor:categoryColor
-                                                                                   action:action];
+                                                                                   action:action
+                                                                                     vote:vote];
         CGFloat maxWidth = MAX(200, parent.bounds.size.width - 32);
         CGSize size = [toast sizeThatFits:CGSizeMake(maxWidth, 40)];
         CGFloat topInset = 30;
@@ -192,12 +222,16 @@ static NSString *formatSegmentDuration(NSTimeInterval duration) {
         toast.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
         [toast layoutIfNeeded];
 
+        // Under Reduce Motion the toast only fades in, without growing.
+        BOOL still = UIAccessibilityIsReduceMotionEnabled();
         toast.alpha = 0;
-        toast.transform = CGAffineTransformMakeScale(0.85, 0.85);
+        if (!still) toast.transform = CGAffineTransformMakeScale(0.85, 0.85);
         [parent addSubview:toast];
         sg_currentToast = toast;
         sg_currentToastSegmentUUID = [segmentUUID copy];
         sg_toastShownStamp = CACurrentMediaTime();
+        // The toast goes away by itself, so VoiceOver reads it out when it comes rather than waiting to be led to it.
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, message);
 
         [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
             toast.alpha = 1.0;
@@ -218,7 +252,8 @@ static NSString *formatSegmentDuration(NSTimeInterval duration) {
 
 + (void)showWithCategory:(NSString *)category
                 duration:(NSTimeInterval)duration
-             undoHandler:(void (^)(void))undoHandler {
+             undoHandler:(void (^)(void))undoHandler
+             voteHandler:(void (^)(void))voteHandler {
     NSString *name = SGSponsorBlockCategoryDisplayName(category);
     NSString *durStr = formatSegmentDuration(duration);
     NSString *msg = durStr ? [NSString stringWithFormat:@"Skipped %@ (%@)", name, durStr]
@@ -229,12 +264,14 @@ static NSString *formatSegmentDuration(NSTimeInterval duration) {
             categoryColor:SGSponsorBlockCategoryColor(category)
               segmentUUID:nil
           displayDuration:undoTimeout
-                   action:undoHandler];
+                   action:undoHandler
+                     vote:voteHandler];
 }
 
 + (void)showPromptForSegment:(SGSponsorBlockSegment *)segment
                    remaining:(NSTimeInterval)remaining
-                 skipHandler:(void (^)(void))skipHandler {
+                 skipHandler:(void (^)(void))skipHandler
+                 voteHandler:(void (^)(void))voteHandler {
     if (!segment.uuid.length) return;
     NSString *name = SGSponsorBlockCategoryDisplayName(segment.category);
     NSString *durStr = formatSegmentDuration(remaining);
@@ -247,7 +284,8 @@ static NSString *formatSegmentDuration(NSTimeInterval duration) {
             categoryColor:SGSponsorBlockCategoryColor(segment.category)
               segmentUUID:segment.uuid
           displayDuration:displaySeconds
-                   action:skipHandler];
+                   action:skipHandler
+                     vote:voteHandler];
 }
 
 + (BOOL)isPresentingPromptForSegment:(SGSponsorBlockSegment *)segment {
@@ -325,9 +363,10 @@ static NSString *formatSegmentDuration(NSTimeInterval duration) {
             return;
         }
 
+        BOOL still = UIAccessibilityIsReduceMotionEnabled();
         [UIView animateWithDuration:0.2 animations:^{
             toast.alpha = 0;
-            toast.transform = CGAffineTransformMakeScale(0.9, 0.9);
+            if (!still) toast.transform = CGAffineTransformMakeScale(0.9, 0.9);
         } completion:^(BOOL finished) {
             [toast removeFromSuperview];
         }];

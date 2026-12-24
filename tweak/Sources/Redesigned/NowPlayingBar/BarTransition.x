@@ -27,6 +27,8 @@
 // and the log says which fired.
 #import "Core/SGCore.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
+#import "Redesigned/Kit/SGRTokens.h"
+#import "Redesigned/Navbar/Navbar.h"
 
 @interface SPTBarOverlayPresentationTransition : NSObject
 - (UIView *)bottomBarView;
@@ -43,7 +45,7 @@ static void collectPanes(UIView *view, NSMutableArray<UIView *> *panes) {
         // the minimized bar does with its capsule) draws nothing, and its copy would stand there as a bar.
         if ([sub isKindOfClass:UIVisualEffectView.class] && !((UIVisualEffectView *)sub).effect) continue;
         if ([sub isKindOfClass:UIVisualEffectView.class] || [sub isKindOfClass:SGLegacyGlassView.class]
-            || [NSStringFromClass(sub.class) hasSuffix:@"PlatterView"]) {
+            || SGClassEndsWith(sub.class, @"PlatterView")) {
             [panes addObject:sub];
             continue;
         }
@@ -53,7 +55,10 @@ static void collectPanes(UIView *view, NSMutableArray<UIView *> *panes) {
 
 static UIVisualEffectView *copyPane(UIView *pane) {
     BOOL platter = ![pane isKindOfClass:UIVisualEffectView.class];
-    UIVisualEffect *effect = platter ? SGGlassEffect() : ((UIVisualEffectView *)pane).effect;
+    // UIKit draws the tab bar's platters with the system's plain glass, never the look SGGlassEffect() carries.
+    Class plain = NSClassFromString(@"UIGlassEffect");
+    UIVisualEffect *effect = !platter ? ((UIVisualEffectView *)pane).effect
+        : [plain respondsToSelector:@selector(effectWithStyle:)] ? [plain effectWithStyle:0] : SGGlassEffect();
     UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:effect];
     glass.userInteractionEnabled = NO;
     // The effect does not carry the appearance the pane was drawn in, dark for both bars, and the stand-in
@@ -300,6 +305,7 @@ void SGRTabBarStandInDropped(UIView *standIn) {
     }
 }
 
+
 static void backWithGlass(UIView *snapshot, UIView *source, NSString *what, BOOL hideRealBar) {
     if (!snapshot || !source) return;
     if (objc_getAssociatedObject(snapshot, &kDroppedKey) ||
@@ -367,22 +373,23 @@ static id ivarNamed(id object, const char *name) {
     return ivar ? object_getIvar(object, ivar) : nil;
 }
 
-static void backCompactSnapshots(id transition) {
-    backWithGlass(ivarNamed(transition, "npbSnapshotView"), ivarNamed(transition, "npbView"), @"bar", NO);
+static void backCompactSnapshots(id transition, id<UIViewControllerContextTransitioning> context) {
+    UIView *npbView = ivarNamed(transition, "npbView");
+    if (!SGRPlayerMeetsMinimizedBar()) backWithGlass(ivarNamed(transition, "npbSnapshotView"), npbView, @"bar", NO);
     backWithGlass(ivarNamed(transition, "tabBarSnapshotView"), ivarNamed(transition, "tabBarView"), @"tab bar", YES);
 }
 
 %hook _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
-- (void)animateTransition:(id)context {
+- (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
     %orig;
-    backCompactSnapshots(self);
+    backCompactSnapshots(self, context);
 }
-- (void)startInteractiveTransition:(id)context {
+- (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)context {
     %orig;
     // Interactive NPV opens/cancels never pass through animateTransition:
     // on every Spotify build. The snapshot must carry Legacy Glass *before*
     // the finger reverses, otherwise only its avatar/title survive.
-    if (SGBelowiOS26()) backCompactSnapshots(self);
+    if (SGBelowiOS26()) backCompactSnapshots(self, context);
 }
 %end
 

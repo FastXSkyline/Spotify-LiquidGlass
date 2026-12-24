@@ -24,6 +24,28 @@ call sits behind `respondsToSelector:`, so a missing one does nothing and logs n
 The second row is the reason this skill exists. Read the third as a reminder that the phone check
 (`phone-check`) still runs after a clean sweep.
 
+## What 9.2.4 broke
+
+| Feature | Cause | How it showed |
+|---|---|---|
+| Player gestures, blocked-artist skip | `SPTNowPlayingPlaybackControllerImplementation` gone (the controller is Swift only) | Nothing happened; the calls sat behind a nil controller. They now go to `SGPlayer()` when there is no controller |
+| Redesigned playlist | The list class is `FTPPlaylistCollectionView`, was `FTPTouchCancellingCollectionView` | The hook sweep caught it |
+| Redesigned player on a Free account | Reinvented Free is the now playing mode of every Free account, and no flag turns it off. Only `-[…ReinventFreeNpvService load]` registers it | Spotify's Free player drew over the redesign; `Redesigned/Player/PlayerFree.x` skips that `load` |
+
+`SGSpotifyUses92Architecture()` (`Core/SGSpotifyBuild.h`) is the gate for code that differs on 9.2.0 and later.
+
+- The dump lists an Objective-C `-init` for a Swift class, but Swift code makes the object without calling it: a
+  hook there never fires (tried on the Reinvented Free mode). Hook a method that is sent as a message, such as a
+  service's `load`.
+- A hooked selector that still exists can be off the path. Diff the class's selector list between the two dumps
+  (`grep '\[Class ' di-objc-<ver>.txt | sort`), and for each new longer variant read the old one with `dis.py`.
+  9.2.4 added `-[SPTEsperantoPlayer seekTo:relative:options:creatorTimestampPositionMs:ingestedTimestampPositionMs:]`:
+  the older seeks still tail-call into it one after another, so hooks on them fire, but the new
+  `seekToIngested:options:` goes straight to it and passes them by.
+- A report that a feature works on one version and not the next: run the feature on the simulator with the new
+  version (`phone-check`, Simulator) before reading the binary. Karaoke on 9.2.4 was reported broken and ran there
+  with 0 failures; a likely cause was an install with no voice model.
+
 ## The sweep
 
 Class dumps of a version live in `notes/spotify-<ver>/data/` (gitignored): `di-objc-<ver>.txt` holds
@@ -90,6 +112,6 @@ selector takes an object. Build the argument the old wrapper built.
 
 ## After the sweep
 
-- A fix for one version keeps the old version's path first where it still exists, so a supported version runs
-  the code it ran before (`AGENTS.md`: 9.1.78 is the version Vitrine is made for).
+- A fix for a new Spotify version leaves the code path of every version Vitrine has code for unchanged where that
+  path exists: the supported, the likely-works and the unsupported 9.1.x versions `AGENTS.md` lists.
 - Check each fix on the phone with `phone-check`, and say which versions were run and which were not.

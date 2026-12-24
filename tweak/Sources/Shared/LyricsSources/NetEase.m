@@ -26,10 +26,15 @@ static void get(NSString *path, NSDictionary<NSString *, NSString *> *query, voi
     url.queryItems = items;
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url.URL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:kTimeout];
     [request setValue:@"https://music.163.com" forHTTPHeaderField:@"Referer"];
+    // NetEase sets a cookie (NMTID) on its first answer, and a search sent with it comes back with other songs
+    // altogether, another set each time. Without this only the first search of an install found anything (issue #264).
+    request.HTTPShouldHandleCookies = NO;
     [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         SGLyricsNoteReply(response, error);
         id root = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-        if (error || !root) SGLog(@"netease: %@ failed: status %ld, error %@", path, (long)[(NSHTTPURLResponse *)response statusCode], error);
+        if (error || !root) SGLog(@"netease: %@ failed: status %ld, error %@", path, (long)[(NSHTTPURLResponse *)response statusCode], SGErrorCode(error));
+        id code = [root isKindOfClass:NSDictionary.class] ? root[@"code"] : nil;
+        if (!root || ([code isKindOfClass:NSNumber.class] && [code integerValue] != 200)) SGLyricsNoteRefusal(@"netease");
         dispatch_async(dispatch_get_main_queue(), ^{ done([root isKindOfClass:NSDictionary.class] ? root : nil); });
     }] resume];
 }
@@ -95,8 +100,6 @@ static void tryLyrics(NSArray<NSString *> *songs, NSUInteger index, void (^done)
     });
 }
 
-// A recording is only taken when its length is this close to the track's, so the words fall on the
-// same beat as the recording Spotify is playing.
 SGLyricsAsk SGNetEaseAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *result)) {
     void (^answer)(NSArray<SGKaraokeLine *> *) = ^(NSArray<SGKaraokeLine *> *lines) {
         if (!lines.count) {
@@ -124,11 +127,12 @@ SGLyricsAsk SGNetEaseAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *
             if (length <= 0 || labs(length - seconds) > kLengthSlack) continue;
             id artists = song[@"artists"];
             for (NSDictionary *credited in [artists isKindOfClass:NSArray.class] ? artists : @[]) {
-                NSString *name = [credited isKindOfClass:NSDictionary.class] && [credited[@"name"] isKindOfClass:NSString.class] ? [credited[@"name"] lowercaseString] : nil;
-                if (name.length && ([name containsString:lead] || [lead containsString:name])) {
-                    [fitting addObject:song];
-                    break;
-                }
+                NSString *name = [credited isKindOfClass:NSDictionary.class] ? credited[@"name"] : nil;
+                if (!SGLyricsSameArtist(name, lead)) continue;
+                // Names in different scripts ("JJ Lin", 林俊杰) say nothing, so the title has to be the track's (issue #264).
+                if (SGLyricsOtherScript(name, lead) && ![SGLyricsMatchKey(song[@"name"]) isEqualToString:SGLyricsMatchKey(title)]) continue;
+                [fitting addObject:song];
+                break;
             }
         }
         [fitting sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
@@ -139,7 +143,7 @@ SGLyricsAsk SGNetEaseAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *
             [ids addObject:stringIn(song[@"id"])];
             if (ids.count >= kTriedSongs) break;
         }
-        if (!ids.count) SGLog(@"netease: no recording of %@ by %@ within %lds of %lds", title, lead, (long)kLengthSlack, (long)seconds);
+        if (!ids.count) SGLog(@"netease: no recording of %@ by %@ within %lds of %lds among %lu", title, lead, (long)kLengthSlack, (long)seconds, (unsigned long)([songs isKindOfClass:NSArray.class] ? [songs count] : 0));
         tryLyrics(ids, 0, answer);
     });
 };

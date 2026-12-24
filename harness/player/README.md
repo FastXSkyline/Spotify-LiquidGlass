@@ -14,8 +14,8 @@ too. `SRC=<another checkout>/tweak/Sources OUT=<dir> ./build.sh` builds it again
 sources, for example an older commit, to see a bug before its fix.
 
 `build.sh` runs `logos.pl -c generator=internal` over `PlayerLyrics.x`, `PlayerArtwork.x`,
-`PlayerControls.x`, `PlayerFooter.x`, `PlayerScroll.x`, `PlayerField.x`, `PlayerHeader.x` (the glass circles of
-the down arrow and the ⋯, in a mocked `HeaderElementsUnit`, and their press) and the Kit's `SGRBridges.x`, and links them with
+`PlayerControls.x`, `PlayerFooter.x`, `PlayerScroll.x`, `PlayerField.x`, `PlayerHeader.x` (the grabber
+and the ⋯ of the title row, over a mocked `HeaderElementsUnit`) and the Kit's `SGRBridges.x`, and links them with
 the real `Core/`, `Redesigned/Kit/`, `SGRKaraokeView`, `Settings/`, the Player page and the Visualizer (`PlayerVisualiser.m`, `SGRSpectrum.m`). `stubs.m` stands in for the hooks the harness
 does not compile (the Kit's accent and repaint, the rest of the player, the lyrics store, the haptics,
 Sing's mic) and plays a mock player: `SGRHarnessSetTrack` reports a track, with the image ids Spotify's
@@ -33,13 +33,16 @@ come late, out of order, or not at all.
   Kit's last look), two skips come in a row with the older picture answering last, and one track plays
   offline. Each step checks by color that the Kit and the field show that track's picture, and the log
   ends with `artwork checks: n of 4 right -- PASS` or `FAIL`. Before the fix it read 1 of 4.
-- `landscape` turns the lyrics sideways at 3 s, puts a line's meanings over them (the real
-  `MeaningSheet.m`) at 4 s and takes them away at 9, then pauses at 14.5 and resumes at 15.5. Each step
-  logs whether the controls are up and whether a touch on the lines lands on the lines or on the shield
-  that brings the controls back, with `ok` or `WRONG`. At 6 s it logs the sheet's frame: a card inside
-  the safe area with a grabber, where the sheet before it covered the whole screen. It also logs that the
-  window comes up clear and fades in, dark, that every button has a label and 44pt, and at 22 s that
-  VoiceOver's escape takes the screen away and gives the key back to the player.
+- `landscape` checks the landscape player, a window of its own that comes up over the player as the phone turns.
+  Keep the simulator upright: the scenario turns the app itself. With the lyrics open the window has two states,
+  the buttons up or, a few seconds after the last touch, the lines alone. In order: the window opens at 3 s,
+  clear at first, then dark and fully drawn, every button with a label and 44 pt; the lyrics open; at 4 s a
+  line's meanings (the app's own `MeaningSheet.m`) come up over them and must keep the buttons up; at 6 s the
+  sheet's frame is logged; the sheet goes at 9 s and the lines rest alone; a pause at 14.5 s brings the buttons
+  back and a resume at 15.5 s lets the lines rest again. In both states the sung line must stay at one height,
+  the one logged after `want`. At 21.5 s the lyrics close. Then the progress bar is dragged, which must seek
+  once, to where it was let go, and at 22.5 s VoiceOver's escape must take the window away and make the player's
+  window the key window again. Each check logs `ok` or `WRONG`; there is no summary line.
 - `scroll` moves the list up and down in code and logs whether it stayed at its top, then scrubs a mock of
   the progress bar's slider in code (issue #172): the list's pan off while it tracks, back at its end, at a
   cancel and when the slider leaves the window, and a pan that was off already left off. The log ends
@@ -81,12 +84,15 @@ come late, out of order, or not at all.
   with nothing asked. The log ends with `catalog checks: n of 5 right -- PASS` or `FAIL`.
 
 - `settings` opens the redesign's Player page (`PlayerSettings.m`, with the real `Settings/` framework) over the
-  player at 3 s, with the clip of `motion` in. It checks the card leads the page with the five backgrounds'
-  segmented control under it, every name whole, the Mini player section's three rows are on the page, and then,
-  as the control picks each in turn, that the card shows Animated (the clip, the sources and Low Data Mode's rows
+  player at 3 s, with the clip of `motion` in. It checks the card leads the page with a
+  swatch for each background in the row under it, every name whole, the Mini player section's rows are on the
+  page, and then, as a tap on a card picks each in turn, that the card shows Animated (the clip, the sources and Low Data Mode's rows
   in), Fluid, Colors, Still, Visualizer (the hills over Fluid held still) and Animated again, with a note for
-  each and the header the same height throughout. The log ends with `settings checks: n of 8 right -- PASS` or
+  each, the Standard player style's card drawn again and the header the same height throughout. The log ends with `settings checks: n of 8 right -- PASS` or
   `FAIL`.
+- `taps` taps five of the Background row's swatches with a finger's touches and follows the green ring on every frame:
+  it stays within 1 pt of its place and on its picture. The log ends with `taps checks: n of 5 right -- PASS` or
+  `FAIL`; with the cards placed by their frame it read 0 of 5, the ring 2.3 pt up for half a second after each tap.
 - `preview` opens the Player page with the background Still at launch, so the player looks up no clip, and picks
   Animated on it. The card looks the track's clip up itself: nothing is asked for before the page or while Still
   shows, the card is Fluid while the clip comes (`HARNESS_CANVAS_DELAY`, 2 s), then the clip is in it with its
@@ -94,6 +100,13 @@ come late, out of order, or not at all.
   it without asking the server again. Fluid and then Animated again bring it back at once. The clip's address is
   the run's own, so the store never has it from a run before. The log ends with
   `preview checks: n of 7 right -- PASS` or `FAIL`; on the sources before the fix it read 5 of 7.
+- `styled` opens and closes the lyrics as if a player style (`Theme/PlayerSkin.x`, a stub here) were on, and looks 60
+  times a second: the thumbnail and the lines fade at one size and the title is never between its two places. The log
+  ends with `styled checks: n of 2 right -- PASS` or `FAIL`; `HARNESS_STYLED=0` is the Standard player, which fails both.
+- `customize` opens Customize Player as the ⋯ menu does. The sheet starts under the cover's room; its rows are the ones
+  that change what is up (the cover, a style, the lyrics), as each comes and goes under it; Square and 80 % are on the
+  cover at once and still there after the lyrics; Photo with none picked changes the background only once one is. The log
+  ends with `customize checks: n of 11 right -- PASS` or `FAIL`.
 - `card` plays nothing and opens the Player page at 1 s, then logs the card's title, artist and cover size: with
   no track ever played, Not Playing over the accent's gradient; with `HARNESS_LAST=1`, a last track played with a
   long title (gliding), its cover from the picture server and a Canvas of the run's own (`HARNESS_CANVAS_FILE`).
@@ -105,12 +118,13 @@ come late, out of order, or not at all.
   30, settle and stop with the reader off on a pause, come back on play, and go and come back through the ⋯
   menu's switch to Fluid and back. The log ends with `visualizer checks: n of 7 right -- PASS` or `FAIL`.
 
-- `header` is the glass circles' press (`PlayerHeader.x`): a finger (`../tabbar/touch.m`) held half a second on
-  the down arrow and then on the ⋯, each a `UIControl` under Spotify's identifier. It checks each has a 44pt glass
-  circle first among its subviews, that a touch at its middle lands on the button, that the circle is pressed
-  in (scale 0.92) while the finger is down and whole again once it lifts. The log ends with
-  `header checks: n of 9 right -- PASS` or `FAIL`. The ⋯'s press on the phone comes through the mod's button
-  over it, which this harness does not build; `harness/system-menu`'s `arrow` run covers that button's events.
+- `header` is the grabber and the ⋯ of the title row (`PlayerHeader.x`), by a finger's taps (`../tabbar/touch.m`). It
+  checks that Spotify's arrow and ⋯ are at alpha 0 and not hidden, that the grabber takes a touch 44 pt high on a view
+  that is no control and leaves the name under it alone, that its tap and VoiceOver's escape press the arrow and the ⋯
+  presses Spotify's, that title, add and ⋯ stand clear of each other, closed, with the lyrics open and without an add
+  button, that a faded header takes no touch, and that both keep their places when Spotify puts the header back on top
+  and lays the title row out at another width. The log ends with `header checks: n of 16 right -- PASS` or `FAIL`.
+  The menu's own button over the ⋯ is `harness/system-menu`'s.
 
 - `seek` is the tap around the progress bar (`PlayerControls.x`): a mock slider with Spotify's identifier and
   the two times beside it. It checks that a tap counts below the bar and up to 12 pt past its ends, not on the

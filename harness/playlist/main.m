@@ -3,6 +3,21 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "../download-mock.h"
+#import "Redesigned/Kit/SGRActionRow.h"
+#import "Redesigned/Kit/SGRRestyle.h"
+#import "Core/SGPrefs.h"
+#import "Settings/SGModPage.h"
+#import "Redesigned/Playlist/Playlist.h"
+#import "Redesigned/Library/Library.h"
+
+// No download from the harness: Liked Songs' picture fails to come, so its drawn cover stays.
+@interface MockOffline : NSURLProtocol @end
+@implementation MockOffline
++ (BOOL)canInitWithRequest:(NSURLRequest *)request { return YES; }
++ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
+- (void)startLoading { [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNotConnectedToInternet userInfo:nil]]; }
+- (void)stopLoading {}
+@end
 
 #pragma mark - Spotify's classes, by name
 
@@ -226,17 +241,14 @@ static UIView *actionButton(UIView *row, CGRect frame, NSString *identifier, NSS
     return action;
 }
 
-// What the redesign's row shows on Play's right: the label of the Kit's last round button, the trailing one.
+// The label of the trailing button or its Add counterpart in the separate-controls row.
 static NSString *trailingLabel(UIView *root) {
     NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:root];
     while (stack.count) {
         UIView *v = stack.lastObject;
         [stack removeLastObject];
         if ([NSStringFromClass(v.class) isEqualToString:@"SGRHeaderInfo"]) {
-            UIView *trailing = nil;
-            for (UIView *sub in v.subviews) {
-                if ([NSStringFromClass(sub.class) isEqualToString:@"SGRMirrorButton"]) trailing = sub;
-            }
+            UIView *trailing = [v valueForKey:@"_trailing"];
             return trailing && !trailing.hidden ? trailing.accessibilityLabel : @"nothing";
         }
         [stack addObjectsFromArray:v.subviews];
@@ -271,24 +283,26 @@ static NSString *creatorPictureState(UIView *root) {
 // more in the row, the play button 80x48 with its 48pt disc at x=16, and LiquidGlass.gradientContainer, the
 // scrim Spotify fades in as the page scrolls. `liked` on the launch line builds it; at 3 s it is scrolled.
 static void buildLikedSongs(UIViewController *page, CGFloat W) {
+    // The room PlaylistLiked.x adds to Spotify's header height on a 402pt screen.
+    const CGFloat room = 215;
     UIViewController *headerVC = [SPTFreeTierPlaylistEncoreHeaderViewController new];
     [page addChildViewController:headerVC];
     UIView *header = headerVC.view;
-    header.frame = CGRectMake(0, -72, W, 310);
+    header.frame = CGRectMake(0, -72, W, 310 + room);
     header.accessibilityIdentifier = @"PL.Header";
     header.backgroundColor = UIColor.clearColor;
     [page.view addSubview:header];
     [headerVC didMoveToParentViewController:page];
 
-    UIView *headerLayout = box(header, UIView.class, CGRectMake(0, 72, W, 238), nil);
+    UIView *headerLayout = box(header, UIView.class, CGRectMake(0, 72, W, 238 + room), nil);
     UIView *clipping = box(headerLayout, UIView.class, headerLayout.bounds, @"_clippingView");
     UIView *background = box(clipping, UIView.class, clipping.bounds, @"_backgroundViewContainer");
     UIView *wash = box(background, UIView.class, background.bounds, nil);
     UIView *gradient = box(wash, _TtC19LegacyUI_ECMCoreKit13GradientView.class, wash.bounds, nil);
     gradient.backgroundColor = [UIColor colorWithRed:0.25 green:0.2 blue:0.7 alpha:1];
     UIView *safeArea = box(clipping, UIView.class, clipping.bounds, @"_safeAreaView");
-    UIView *contentContainer = box(safeArea, UIView.class, CGRectMake(0, -72, W, 310), @"_headerContentContainer");
-    UIView *contentView = box(contentContainer, UIView.class, CGRectMake(0, 72, W, 238), @"_contentViewContainer");
+    UIView *contentContainer = box(safeArea, UIView.class, CGRectMake(0, -72, W, 310 + room), @"_headerContentContainer");
+    UIView *contentView = box(contentContainer, UIView.class, CGRectMake(0, 72, W, 238 + room), @"_contentViewContainer");
     UIView *layout = box(contentView, _TtC28EncoreConsumerMobile_BaseKit19HeaderContentLayout.class, contentView.bounds, nil);
 
     UIView *slot = box(layout, _TtC19LegacyUI_ECMCoreKit19AutoLayoutStackView.class, CGRectMake(178.33, 68, 45.33, 45.33), nil);
@@ -297,7 +311,7 @@ static void buildLikedSongs(UIViewController *page, CGFloat W) {
     // Loading, the block sits above the icon's slot (so the slot is the lowest child) and moves down after.
     UIView *block = box(layout, UIView.class, CGRectMake(0, 20, 386, 108.67), nil);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        block.frame = CGRectMake(0, 129.33, 386, 108.67);
+        block.frame = CGRectMake(0, 129.33 + room, 386, 108.67);
         [layout setNeedsLayout];
         [layout layoutIfNeeded];
         __block NSUInteger infos = 0;
@@ -347,7 +361,7 @@ static void buildLikedSongs(UIViewController *page, CGFloat W) {
     box(scrim, UIView.class, scrim.bounds, @"LiquidGlass.GradientView").backgroundColor = [UIColor colorWithRed:0.25 green:0.3 blue:0.9 alpha:1];
 
     UIView *foreground = box(headerLayout, UIView.class, headerLayout.bounds, @"_foregroundViewContainer");
-    UIView *playButton = box(foreground, _TtC28EncoreConsumerMobile_BaseKit14PlayButtonView.class, CGRectMake(322, 182, 80, 48), @"header-play-button");
+    UIView *playButton = box(foreground, _TtC28EncoreConsumerMobile_BaseKit14PlayButtonView.class, CGRectMake(322, 182 + room, 80, 48), @"header-play-button");
     UIControl *condensed = (UIControl *)box(playButton, MockCondensedButton.class, CGRectMake(16, 0, 48, 48), nil);
     condensed.accessibilityLabel = @"Shuffle Play";
     UIImageView *disc = [[UIImageView alloc] initWithFrame:condensed.bounds];
@@ -393,7 +407,6 @@ static void buildLikedSongs(UIViewController *page, CGFloat W) {
     // which is what put the pinned ⋯ a bar's height below the back button (trees/continuous/1.txt 2026-09-20).
     page.additionalSafeAreaInsets = UIEdgeInsetsMake(54, 0, 0, 0);
 
-    // the list
     UIScrollView *list = (UIScrollView *)box(page.view, _TtC35ListUXPlatform_FreeTierPlaylistImpl32FTPTouchCancellingCollectionView.class,
                                              CGRectMake(0, 0, W, H), @"SPTFreeTierPlaylistTableView");
     list.backgroundColor = [UIColor colorWithWhite:0.07 alpha:1];
@@ -545,13 +558,31 @@ static void buildLikedSongs(UIViewController *page, CGFloat W) {
         });
     }
 
+    // `settings` shows the redesign's Library page, with the cards of its Liked Songs colors row.
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"settings"]) {
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:SGRLibrarySettingsPage()];
+        self.window.rootViewController = nav;
+        [self.window makeKeyAndVisible];
+        return YES;
+    }
+
     if ([NSProcessInfo.processInfo.arguments containsObject:@"liked"]) {
+        // `-spotifyglass.redesign.liked.colors <n>` picks the colors; `change` picks Ocean at 8 s with the page open,
+        // as the settings row does, to see the header take it.
+        [NSURLProtocol registerClass:MockOffline.class];
+        if ([NSProcessInfo.processInfo.arguments containsObject:@"change"]) {
+            SGSetInt(SGRKeyLikedColors, 0);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                SGSetInt(SGRKeyLikedColors, 2);
+                SGRLikedSongsCoverChanged();
+                NSLog(@"[harness] liked: colors changed to 2");
+            });
+        }
         buildLikedSongs(page, W);
         [self.window makeKeyAndVisible];
         return YES;
     }
 
-    // the header
     UIViewController *headerVC = [SPTFreeTierPlaylistEncoreHeaderViewController new];
     [page addChildViewController:headerVC];
     UIView *header = headerVC.view;
@@ -693,6 +724,10 @@ static void buildLikedSongs(UIViewController *page, CGFloat W) {
     // Drawn by Lottie, its state in its identifier and in the Encore object behind it (issue #65).
     UIView *downloadAction = box(actions, UIView.class, CGRectMake(106, 0, 48, 48), nil);
     mockDownloadButton(box(downloadAction, UIView.class, downloadAction.bounds, nil));
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"plain-download"]) {
+        // Exercise forwarding when Spotify's button exposes no readable download state.
+        sgh_downloadButton.accessibilityIdentifier = @"Components.UI.DownloadButton";
+    }
     actionButton(actions, CGRectMake(154, 2, 44, 44), @"Components.UI.ContextMenuButton", @"More options");
 
     UIView *mixShuffle = box(container, UIView.class, CGRectMake(container.bounds.size.width - 124, 0, 124, 48), nil);
@@ -783,26 +818,33 @@ static void buildLikedSongs(UIViewController *page, CGFloat W) {
         downloadScript();
         return YES;
     }
-    // `other saved`: save becomes download once the playlist is saved, and save again once it is removed, each
-    // change heard through the header controller's -update as on the phone (nothing is laid out).
+    // `other saved`: Add and Download act independently and follow changes through the header's -update.
     if ([NSProcessInfo.processInfo.arguments containsObject:@"saved"]) {
-        at(2, ^{ NSLog(@"[harness] saved: before, Play's right shows \"%@\"", trailingLabel(page.view)); });
-        at(2.5, ^{
+        at(2, ^{
+            SGRMirrorButton *download = (SGRMirrorButton *)SGRFindByIdentifier(page.view, @"Vitrine.Header.Download", NULL);
+            NSCAssert(download.source == sgh_downloadButton && download.window, @"Download must mirror Spotify's button");
+            NSCAssert([trailingLabel(page.view) isEqualToString:@"Save to Your Library"], @"Add must be available alongside Download");
+            __block NSUInteger taps = 0;
+            UIAction *action = [UIAction actionWithHandler:^(UIAction *unused) { taps++; }];
+            [sgh_downloadButton addAction:action forControlEvents:UIControlEventTouchUpInside];
+            [download sendActionsForControlEvents:UIControlEventTouchUpInside];
+            NSCAssert(taps == 1, @"The mirror must fire the original button once");
+            sgh_downloadButton.enabled = NO;
+            [download sendActionsForControlEvents:UIControlEventTouchUpInside];
+            NSCAssert(taps == 1, @"A disabled original must block the mirror's action");
+            [sgh_downloadButton removeAction:action forControlEvents:UIControlEventTouchUpInside];
+
+            sgh_downloadButton.enabled = YES;
             setAddTo(1);
             [(id)headerVC update];
-        });
-        at(3.2, ^{ NSLog(@"[harness] saved: saved, Play's right shows \"%@\"", trailingLabel(page.view)); });
-        at(4.5, ^{
-            setAddTo(0);
+            NSCAssert(download.window && [trailingLabel(page.view) isEqualToString:@"Remove from Your Library"],
+                      @"Saving must update Add and keep Download");
+            sgh_downloadButton.enabled = NO;
             [(id)headerVC update];
+            NSCAssert(!download.window && [trailingLabel(page.view) isEqualToString:@"Remove from Your Library"],
+                      @"The centered row must keep Add when Spotify disables Download");
+            NSLog(@"[harness] PASS: separate playlist controls, native action forwarding and disabled download fallback");
         });
-        at(5.2, ^{ NSLog(@"[harness] saved: removed, Play's right shows \"%@\"", trailingLabel(page.view)); });
-        at(6, ^{
-            ((UIButton *)sgh_downloadButton).enabled = NO;
-            setAddTo(1);
-            [(id)headerVC update];
-        });
-        at(6.7, ^{ NSLog(@"[harness] saved: saved, download disabled, Play's right shows \"%@\"", trailingLabel(page.view)); });
         return YES;
     }
     for (NSUInteger i = 0; i < 3; i++) {

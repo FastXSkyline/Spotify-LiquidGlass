@@ -40,12 +40,14 @@ static Feature featureNow(void) {
     return SGMusicHapticsInBackground() ? FeatureNative : FeatureNone;
 }
 
+NSString *SGVibrationsSummary(void) { return featureNow() == FeatureNone ? @"Off" : @"On"; }
+
 static NSString *captionFor(Feature feature) {
     switch (feature) {
-        case FeatureControls: return @"Tap to feel Controls";
-        case FeatureMusic: return @"Tap to feel Music Haptics";
-        case FeatureNative: return @"In the Background is played by iOS. Turn on Controls or Music Haptics to feel a tap";
-        case FeatureNone: return @"Turn on Controls or Music Haptics to feel a tap";
+        case FeatureControls: return SGL(@"Tap to feel Controls");
+        case FeatureMusic: return SGL(@"Tap to feel Music Haptics");
+        case FeatureNative: return SGL(@"In the Background is played by iOS. Turn on Controls or Music Haptics to feel a tap");
+        case FeatureNone: return SGL(@"Turn on Controls or Music Haptics to feel a tap");
     }
     return nil;
 }
@@ -127,7 +129,7 @@ static CAKeyframeAnimation *keyframes(NSString *path, NSArray *values, NSArray<N
     [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(play)]];
     self.isAccessibilityElement = YES;
     self.accessibilityTraits = UIAccessibilityTraitButton;
-    self.accessibilityLabel = @"Vibrations preview, rings of dots that ripple out from the middle with each tap";
+    self.accessibilityLabel = SGL(@"Vibrations preview, rings of dots that ripple out from the middle with each tap");
     [self reload];
     return self;
 }
@@ -152,18 +154,18 @@ static CAKeyframeAnimation *keyframes(NSString *path, NSArray *values, NSArray<N
     return ceil([_caption sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height);
 }
 
-- (CGFloat)heightForWidth:(CGFloat)width {
-    return kField + kCaptionGap + [self captionHeightForWidth:width - 2 * self.layoutMargins.left] + kBottom;
+- (CGSize)sizeThatFits:(CGSize)size {
+    return CGSizeMake(size.width, kField + kCaptionGap + [self captionHeightForWidth:size.width - self.layoutMargins.left - self.layoutMargins.right] + kBottom);
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat width = self.bounds.size.width, inset = self.layoutMargins.left;
+    CGFloat inset = self.layoutMargins.left, inner = self.bounds.size.width - inset - self.layoutMargins.right;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _field.position = CGPointMake(width / 2, kField / 2);
+    _field.position = CGPointMake(inset + inner / 2, kField / 2);
     [CATransaction commit];
-    _caption.frame = CGRectMake(inset, kField + kCaptionGap, width - 2 * inset, [self captionHeightForWidth:width - 2 * inset]);
+    _caption.frame = CGRectMake(inset, kField + kCaptionGap, inner, [self captionHeightForWidth:inner]);
 }
 
 - (BOOL)accessibilityActivate {

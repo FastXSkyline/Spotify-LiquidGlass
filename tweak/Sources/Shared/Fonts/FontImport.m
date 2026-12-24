@@ -5,6 +5,7 @@
 #import <CoreText/CoreText.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Core/SGCore.h"
+#import "Core/SGFileName.h"
 #import "Settings/SGModPage.h"
 #import "Settings/SGPageStyle.h"
 #import "Shared/Fonts/Fonts.h"
@@ -26,7 +27,6 @@ static NSArray<NSString *> *familiesIn(NSURL *url) {
     return names;
 }
 
-// The one family name all the faces share, or nil when they differ, one has none, or there are no faces.
 NSString *SGFontSingleFamily(NSArray<NSString *> *names) {
     NSSet<NSString *> *distinct = [NSSet setWithArray:names];
     return distinct.count == 1 && distinct.anyObject.length ? distinct.anyObject : nil;
@@ -38,7 +38,7 @@ static void migrate(void) {
     NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
     NSString *file = [store stringForKey:SGKeyAppFontFile];
     if (!file.length) return;
-    NSString *family = familiesIn([fontFolder() URLByAppendingPathComponent:file.lastPathComponent]).firstObject;
+    NSString *family = SGIsFileName(file) ? familiesIn([fontFolder() URLByAppendingPathComponent:file]).firstObject : nil;
     if (family.length) {
         [store setObject:@[file] forKey:SGKeyAppFontFiles];
         [store setObject:family forKey:SGKeyAppFontName];
@@ -46,12 +46,12 @@ static void migrate(void) {
     [store removeObjectForKey:SGKeyAppFontFile];
 }
 
-// The imported files still in the folder.
 static NSArray<NSURL *> *storedFiles(void) {
     migrate();
     NSMutableArray<NSURL *> *urls = [NSMutableArray array];
     for (NSString *file in [NSUserDefaults.standardUserDefaults arrayForKey:SGKeyAppFontFiles]) {
-        NSURL *url = [fontFolder() URLByAppendingPathComponent:file.lastPathComponent];
+        if (!SGIsFileName(file)) continue;
+        NSURL *url = [fontFolder() URLByAppendingPathComponent:file];
         if ([NSFileManager.defaultManager fileExistsAtPath:url.path]) [urls addObject:url];
     }
     return urls;
@@ -62,43 +62,43 @@ static NSString *importedFamily(void) {
 }
 
 // A face iOS already carries under the same name (Chalkduster, say) is refused as a duplicate and is there
-// all the same, so what counts is whether the family has faces afterward. Files that are gone are skipped.
-NSString *SGRegisterCustomFont(void) {
-    NSString *family = importedFamily();
-    for (NSURL *url in storedFiles()) {
+// all the same, so what counts is whether the family has faces afterward.
+static BOOL registerFiles(NSArray<NSURL *> *urls, NSString *family) {
+    for (NSURL *url in urls) {
         CFErrorRef error = NULL;
         if (!CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess, &error)) {
             NSError *failure = CFBridgingRelease(error);
-            SGLog(@"fonts: %@ not registered: %@", url.lastPathComponent, failure.localizedDescription);
+            SGLog(@"fonts: a .%@ file not registered: %@ %ld", url.pathExtension, failure.domain, (long)failure.code);
         }
     }
-    return family && [UIFont fontNamesForFamilyName:family].count ? family : nil;
+    return family && [UIFont fontNamesForFamilyName:family].count;
 }
 
-// The imported files unregistered and deleted, and the choice forgotten.
+static void unregisterFiles(NSArray<NSURL *> *urls) {
+    for (NSURL *url in urls) CTFontManagerUnregisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess, NULL);
+}
+
+static void deleteFiles(NSArray<NSURL *> *urls) {
+    for (NSURL *url in urls) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+}
+
+// Files that are gone are skipped.
+NSString *SGRegisterCustomFont(void) {
+    NSString *family = importedFamily();
+    return registerFiles(storedFiles(), family) ? family : nil;
+}
+
 static void removeImported(void) {
     NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
-    for (NSURL *url in storedFiles()) {
-        CTFontManagerUnregisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess, NULL);
-        [NSFileManager.defaultManager removeItemAtURL:url error:nil];
-    }
+    NSArray<NSURL *> *stored = storedFiles();
+    unregisterFiles(stored);
+    deleteFiles(stored);
     for (NSString *key in @[SGKeyAppFontFiles, SGKeyAppFontName]) [store removeObjectForKey:key];
     if (SGAppFontChosen() == SGAppFontCustom) SGSetInt(SGKeyAppFont, SGAppFontSpotify);
 }
 
-static void tell(NSString *title, NSString *message, BOOL restart) {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
-    if (restart) {
-        [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Restart now" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { SGRestartSpotify(); }]];
-    } else {
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
-    }
-    [SGTopController() presentViewController:alert animated:YES completion:nil];
-}
-
-// The files are checked and copied aside before the ones in use are touched, so files Core Text will not read,
-// of more than one family, or that fail to copy change nothing.
+// The new files are put beside the ones in use, which are deleted only once Core Text has taken the new ones: an import
+// that fails at any step leaves the font as it was.
 static void import(NSArray<NSURL *> *picked) {
     NSMutableArray<NSURL *> *scoped = [NSMutableArray array];
     NSMutableArray<NSString *> *families = [NSMutableArray array];
@@ -111,38 +111,39 @@ static void import(NSArray<NSURL *> *picked) {
     }
     NSString *family = fonts ? SGFontSingleFamily(families) : nil;
     NSFileManager *files = NSFileManager.defaultManager;
-    NSURL *incoming = [fontFolder() URLByAppendingPathComponent:@"Incoming" isDirectory:YES];
-    NSMutableArray<NSString *> *copied = [NSMutableArray array];
+    NSMutableArray<NSURL *> *copied = [NSMutableArray array];
     if (family) {
-        [files removeItemAtURL:incoming error:nil];
-        [files createDirectoryAtURL:incoming withIntermediateDirectories:YES attributes:nil error:nil];
+        [files createDirectoryAtURL:fontFolder() withIntermediateDirectories:YES attributes:nil error:nil];
         for (NSURL *url in picked) {
-            NSString *file = url.lastPathComponent;
-            if ([files copyItemAtURL:url toURL:[incoming URLByAppendingPathComponent:file] error:nil]) [copied addObject:file];
+            NSURL *target = [fontFolder() URLByAppendingPathComponent:url.lastPathComponent];
+            // The font in use can have a file of the same name.
+            if ([files fileExistsAtPath:target.path])
+                target = [fontFolder() URLByAppendingPathComponent:[NSString stringWithFormat:@"%@-%@", NSUUID.UUID.UUIDString, url.lastPathComponent]];
+            NSError *error = nil;
+            if ([files copyItemAtURL:url toURL:target error:&error]) [copied addObject:target];
+            else SGLog(@"fonts: a .%@ file not copied: %@ %ld", url.pathExtension, error.domain, (long)error.code);
         }
     }
     for (NSURL *url in scoped) [url stopAccessingSecurityScopedResource];
-    NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
     if (family && copied.count == picked.count) {
-        removeImported();
-        for (NSString *file in copied) {
-            NSURL *target = [fontFolder() URLByAppendingPathComponent:file];
-            [files removeItemAtURL:target error:nil];
-            [files moveItemAtURL:[incoming URLByAppendingPathComponent:file] toURL:target error:nil];
-        }
-        [files removeItemAtURL:incoming error:nil];
-        [store setObject:copied forKey:SGKeyAppFontFiles];
-        [store setObject:family forKey:SGKeyAppFontName];
-        if (SGRegisterCustomFont()) {
+        // The old faces are out of the way for the moment: Core Text refuses a second face of the same name, and the
+        // family would count as there by them alone.
+        NSArray<NSURL *> *old = storedFiles();
+        unregisterFiles(old);
+        if (registerFiles(copied, family)) {
+            NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+            [store setObject:[copied valueForKey:@"lastPathComponent"] forKey:SGKeyAppFontFiles];
+            [store setObject:family forKey:SGKeyAppFontName];
             SGSetInt(SGKeyAppFont, SGAppFontCustom);
-            tell(@"Font imported", [NSString stringWithFormat:@"%@ becomes the app's font when Spotify starts again.", family], YES);
+            deleteFiles(old);
             return;
         }
+        unregisterFiles(copied);
+        SGRegisterCustomFont();
     }
-    [files removeItemAtURL:incoming error:nil];
-    if (family && copied.count == picked.count) removeImported();   // copied in but Core Text took none of it
-    tell(@"Font not imported", fonts && !family ? @"These files are more than one family. Pick the files of one family together."
-                                               : @"Choose valid .ttf, .otf, .ttc or .otc font files.", NO);
+    deleteFiles(copied);
+    SGShowNotice(nil, SGL(@"Font not imported"), SGL(fonts && !family ? @"These files are more than one family. Pick the files of one family together."
+                                                                    : @"Choose valid .ttf, .otf, .ttc or .otc font files."));
 }
 
 @interface SGFontPicker : NSObject <UIDocumentPickerDelegate>
@@ -152,7 +153,7 @@ static void import(NSArray<NSURL *> *picked) {
 @implementation SGFontPicker
 
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    // The alert waits for the picker to be gone, or it has nothing to present over.
+    // Reading and copying the files waits for the picker to start closing.
     dispatch_async(dispatch_get_main_queue(), ^{
         if (urls.count) import(urls);
         if (self.done) self.done();
@@ -205,6 +206,15 @@ static NSString *chosenLabel(void) {
     return SGAppFontNames()[font];
 }
 
+// With an imported family its files count too: a bold added to it needs the restart under the same name.
+static void fontWillChange(void) {
+    SGRestartWillChange(SGKeyAppFont, ^id {
+        NSString *label = chosenLabel();   // first: it moves an older import to SGKeyAppFontFiles
+        NSArray *files = SGAppFontChosen() == SGAppFontCustom ? [NSUserDefaults.standardUserDefaults arrayForKey:SGKeyAppFontFiles] : nil;
+        return @[label, files ?: @[]];
+    });
+}
+
 typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYours };
 
 @interface SGFontPage : SGPage
@@ -217,7 +227,7 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
 
 - (instancetype)init {
     if (!(self = [super initWithStyle:UITableViewStyleInsetGrouped])) return nil;
-    self.title = @"Font";
+    self.title = SGL(@"Font");
     _families = SGAppFontFamilies();
     SGRegisterCustomFont();   // so the imported family can be drawn here, whichever font is chosen
     return self;
@@ -225,10 +235,11 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
 
 // A one-face import says why bold comes out regular; otherwise the note says how to bring the bold along.
 - (void)refreshFooter {
-    NSString *own = self.styleCount == 1
-        ? @"A font of your own is a .ttf or .otf file from Files. This one has a single style, so bold text comes out regular. Pick all the files of a family together to keep bold. "
-        : @"A font of your own comes from Files: a .ttf or .otf file, or all the files of one family picked together, so bold and italic stay. ";
-    _footer = SGNote([own stringByAppendingString:@"Text Spotify draws itself may keep its own font. Changes apply after you restart Spotify."]);
+    NSString *own = SGL(self.styleCount == 1
+        ? @"A font of your own is a .ttf or .otf file from Files. This one has a single style, so bold text comes out regular. Pick all the files of a family together to keep bold."
+        : @"A font of your own comes from Files: a .ttf or .otf file, or all the files of one family picked together, so bold and italic stay.");
+    // Each part is looked up by itself: the tables have no line for the two joined.
+    _footer = SGNote([NSString stringWithFormat:@"%@ %@", own, SGL(@"Text Spotify draws itself may keep its own font.")]);
     self.tableView.tableFooterView = _footer;
 }
 
@@ -242,6 +253,11 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
     SGFitNote(self.tableView, _footer, 8, 24);
 }
 
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    SGInsetForBars(self.tableView);
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self refresh];
@@ -252,12 +268,10 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
     [self.tableView reloadData];
 }
 
-// The imported family, while there is one, then the row that adds one.
 - (NSString *)importedName {
     return importedFamily();
 }
 
-// How many faces the imported family has on this iPhone.
 - (NSUInteger)styleCount {
     NSString *name = self.importedName;
     return name ? [UIFont fontNamesForFamilyName:name].count : 0;
@@ -290,7 +304,7 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
     UIFont *font;
     BOOL selected;
     if (path.section == SGFontBuiltIn) {
-        title = SGAppFontNames()[(NSUInteger)path.row];
+        title = SGL(SGAppFontNames()[(NSUInteger)path.row]);
         font = builtInFont(path.row, size);
         selected = chosen == path.row;
     } else if (path.section == SGFontMore) {
@@ -301,9 +315,9 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
         title = self.importedName;
         font = previewFont(title, YES, size);
         selected = chosen == SGAppFontCustom;
-        subtitle = [NSString stringWithFormat:@"%lu style%@", (unsigned long)self.styleCount, self.styleCount == 1 ? @"" : @"s"];
+        subtitle = [NSString stringWithFormat:SGL(self.styleCount == 1 ? @"%lu style" : @"%lu styles"), (unsigned long)self.styleCount];
     } else {
-        SGFillCell(cell, @"Add a font file", nil, SGGreen(), nil);
+        SGFillCell(cell, SGL(@"Add a font file"), nil, SGGreen(), nil);
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         cell.accessibilityTraits = UIAccessibilityTraitButton;
         return cell;
@@ -313,17 +327,13 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
     if (font) content.textProperties.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody] scaledFontForFont:font maximumPointSize:18];
     cell.contentConfiguration = content;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-    if (selected) {
-        UIImageView *tick = SGSymbolView(@"checkmark", 13, UIImageSymbolWeightSemibold, 16);
-        tick.tintColor = SGGreen();
-        cell.accessoryView = tick;
-    }
-    cell.accessibilityTraits = selected ? UIAccessibilityTraitButton | UIAccessibilityTraitSelected : UIAccessibilityTraitButton;
+    SGCheckCell(cell, selected, SGGreen());
     return cell;
 }
 
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
     [table deselectRowAtIndexPath:path animated:YES];
+    fontWillChange();
     if (path.section == SGFontBuiltIn) {
         SGSetInt(SGKeyAppFont, path.row);
     } else if (path.section == SGFontMore) {
@@ -333,7 +343,10 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
         SGSetInt(SGKeyAppFont, SGAppFontCustom);
     } else {
         __weak SGFontPage *page = self;
-        pickFont(^{ [page refresh]; });
+        pickFont(^{
+            fontWillChange();   // again, for the bar to count the font just stored
+            [page refresh];
+        });
         return;
     }
     [table reloadData];
@@ -342,8 +355,9 @@ typedef NS_ENUM(NSInteger, SGFontSection) { SGFontBuiltIn, SGFontMore, SGFontYou
 // Swiping the imported family away deletes its files; Default comes back if it was the choice.
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)table trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
     if (path.section != SGFontYours || path.row != 0 || !self.importedName.length) return nil;
-    UIContextualAction *delete = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"Delete"
+    UIContextualAction *delete = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:SGL(@"Delete")
         handler:^(UIContextualAction *action, UIView *view, void (^done)(BOOL)) {
+            fontWillChange();
             removeImported();
             [self refresh];
             done(YES);

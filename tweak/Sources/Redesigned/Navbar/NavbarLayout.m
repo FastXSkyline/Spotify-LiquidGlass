@@ -1,6 +1,8 @@
 // The saved composition of the redesign's bar, as NSUserDefaults property lists, apart from the native look's.
+#import "Core/SGPrefs.h"
 #import "Navbar.h"
 #import "Shared/Navigation/Links.h"
+#import "Shared/Navigation/StockTabs.h"
 
 NSString *const SGRNavbarID = @"id";
 NSString *const SGRNavbarTitle = @"title";
@@ -8,25 +10,50 @@ NSString *const SGRNavbarURI = @"uri";
 NSString *const SGRNavbarIcon = @"icon";
 NSString *const SGRNavbarIconSet = @"iconSet";
 NSString *const SGRNavbarHidden = @"hidden";
+NSString *const SGRNavbarCustomTitle = @"customTitle";
 
 static NSString *const kNavbarLayout = @"spotifyglass.redesign.navbar.layout";
 static NSString *const kNavbarStock = @"spotifyglass.redesign.navbar.stock";
 static NSString *const kNavbarSplit = @"spotifyglass.redesign.navbar.apart";
 static NSString *const kNavbarSplitWas = @"spotifyglass.redesign.navbar.split";
 
-// Only property list types go in, so a corrupt read cannot be anything but an array of dictionaries.
+// A stored list can come from a settings file made by hand, so what it holds is checked here.
 static NSArray *listOfKind(NSString *key, Class kind) {
     NSArray *list = [NSUserDefaults.standardUserDefaults arrayForKey:key];
     for (id item in list) if (![item isKindOfClass:kind]) return @[];
     return list ?: @[];
 }
 
-NSArray<NSDictionary *> *SGRNavbarLayout(void) {
-    return listOfKind(kNavbarLayout, NSDictionary.class);
+// The entries of a list, without those that hold a value of another kind than Navbar.h gives.
+static NSArray<NSDictionary *> *entriesIn(NSString *key) {
+    NSArray<NSString *> *strings = @[SGRNavbarID, SGRNavbarTitle, SGRNavbarURI, SGRNavbarIcon, SGRNavbarCustomTitle, SGRNavbarIconSet];
+    return [listOfKind(key, NSDictionary.class) filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *entry, NSDictionary *bindings) {
+        for (NSString *name in strings) if (entry[name] && ![entry[name] isKindOfClass:NSString.class]) return NO;
+        return entry[SGRNavbarID] && (!entry[SGRNavbarHidden] || [entry[SGRNavbarHidden] isKindOfClass:NSNumber.class]);
+    }]];
 }
+
+NSArray<NSDictionary *> *SGRNavbarLayout(void) {
+    return entriesIn(kNavbarLayout);
+}
+
+// Kept between calls because the bar asks on every layout pass; main thread only. A reset or import restarts Spotify.
+static NSArray<NSDictionary *> *ownedStock;
 
 void SGRSetNavbarLayout(NSArray<NSDictionary *> *layout) {
     [NSUserDefaults.standardUserDefaults setObject:layout ?: @[] forKey:kNavbarLayout];
+    ownedStock = nil;
+}
+
+NSArray<NSDictionary *> *SGRNavbarOwnedStock(void) {
+    if (!ownedStock) {
+        NSMutableArray<NSDictionary *> *owned = [NSMutableArray array];
+        for (NSDictionary *entry in SGRNavbarLayout()) {
+            if (!entry[SGRNavbarURI] && (entry[SGRNavbarCustomTitle] || entry[SGRNavbarIcon])) [owned addObject:entry];
+        }
+        ownedStock = owned;
+    }
+    return ownedStock;
 }
 
 // A tab of the mod's own leaves the bar's list with its entry; one of Spotify's is named by its identity. The bar's order
@@ -68,8 +95,26 @@ void SGRMigrateNavbarSplit(void) {
     [store removeObjectForKey:kNavbarSplitWas];
 }
 
+void SGRMigrateNavbarNames(void) {
+    NSArray *layout = SGStockTabsByID(SGRNavbarLayout()), *split = SGStockTabsByID(SGRNavbarSplit());
+    if (![layout isEqualToArray:SGRNavbarLayout()]) SGRSetNavbarLayout(layout);
+    if (![split isEqualToArray:SGRNavbarSplit()]) SGRSetNavbarSplit(split);
+}
+
+NSString *SGRNavbarShownTitle(NSDictionary *entry) {
+    // The capsule bar keeps Spotify's names, so a name left from the glass bar is not shown for it.
+    return (SGRLegacyTabBarOn() ? nil : entry[SGRNavbarCustomTitle])
+        ?: (entry[SGRNavbarURI] ? entry[SGRNavbarTitle] : SGStockTabTitle(entry[SGRNavbarID]));
+}
+
+NSDictionary *SGRNavbarStockEntry(NSString *ident) {
+    if (!SGEnabled(SGRKeyNavbar)) return nil;
+    for (NSDictionary *entry in SGRNavbarLayout()) if (!entry[SGRNavbarURI] && [entry[SGRNavbarID] isEqual:ident]) return entry;
+    return nil;
+}
+
 NSArray<NSDictionary *> *SGRNavbarSplit(void) {
-    return listOfKind(kNavbarSplit, NSDictionary.class);
+    return entriesIn(kNavbarSplit);
 }
 
 // Below iOS 26 the capsule bar has one round button for the split tab, so it shows the last one set apart. Only the

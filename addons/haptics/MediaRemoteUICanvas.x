@@ -193,7 +193,6 @@ static UIButton *lyricsButton(void) {
     return sg_button;
 }
 
-// The button gone, the small cover back in its room.
 static void hideButton(void) {
     [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
                      animations:^{ sg_button.alpha = 0; } completion:nil];
@@ -260,7 +259,6 @@ static void hideArtwork(UIView *artwork, BOOL hidden, BOOL animated) {
     sg_settingAlpha = NO;
 }
 
-// The large cover in the field: the field's MRUArtworkView.
 static UIView *artworkIn(UIView *field) {
     Class artwork = NSClassFromString(@"MRUArtworkView");
     for (UIView *sub in field.subviews) if (artwork && [sub isKindOfClass:artwork]) return sub;
@@ -334,7 +332,6 @@ static void apply(void) {
     tellShowing(on);
     hideArtwork(artwork, on, YES);
     BOOL shown = clip.alpha > 0.99;
-    // Dim and dead for a song without lines; its alpha is set with the rest below, so it fades rather than jumps.
     BOOL available = lyrics.available, lines = offered && sg_lyricsPicked && available;
     // Always pressable: Spotify fetches a song's lines only once the lyrics are picked, so until then none are here. Picked,
     // it shows dim only once Spotify has said the song has none, not while they are on their way.
@@ -372,7 +369,6 @@ static void apply(void) {
     tellArea(area);
 }
 
-// The large cover closing on a tap: the cover back at once, for MediaRemoteUI to shrink it, the clip fading over it.
 static void closing(UIView *field) {
     SGVLockClip *clip = objc_getAssociatedObject(field, &kClipKey);
     if (!clip || clip.alpha < 0.01) return;
@@ -512,9 +508,12 @@ static BOOL looksLoaded(UIImage *cover) {
     return !(chroma < 0.08 && shades <= 3 && edgeSpread < 0.03);
 }
 
-// The song, by its title and album: not its artist, which Vitrine's lock screen lyrics write each line into.
+// The song, by its album and its length in whole seconds: not its artist, which Vitrine's lock screen lyrics write each
+// line into, nor its title, which has the artist added while a line shows (Artist in the title). Two songs of one album
+// and one length read as one here; kSGRelayLockClipNone still says the second began.
 static NSString *trackOf(NSDictionary *info) {
-    return [NSString stringWithFormat:@"%@\n%@", info[@"kMRMediaRemoteNowPlayingInfoTitle"] ?: @"", info[@"kMRMediaRemoteNowPlayingInfoAlbum"] ?: @""];
+    return [NSString stringWithFormat:@"%@\n%.0f", info[@"kMRMediaRemoteNowPlayingInfoAlbum"] ?: @"",
+                                      [info[@"kMRMediaRemoteNowPlayingInfoDuration"] doubleValue]];
 }
 
 // Spotify's still cover from the now playing info, read again as the info changes; another app's is not taken. Two XPC
@@ -693,7 +692,6 @@ static void listen(const char *name, void (^handler)(void)) {
             apply();
         });
     });
-    // SpringBoard's catcher hands the drags and taps over the lyrics in, while they show.
     static int panToken, tapToken;
     notify_register_dispatch(kSGRelayLockGesturePan, &panToken, dispatch_get_main_queue(), ^(int t) {
         uint64_t state = 0;

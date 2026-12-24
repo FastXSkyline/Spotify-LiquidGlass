@@ -1,4 +1,4 @@
-// ListeningStats.h says what Listening stats is. This is the recording: PlayerState's observer is told
+// This is the recording: PlayerState's observer is told
 // when the track or playing changes, never the position, so a play's length is the wall-clock time it
 // spent playing, and it is written down when the next track takes over.
 //
@@ -14,6 +14,23 @@ SGPlayLog *SGListeningLog(void) {
     if (!log) {
         NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
         log = [[SGPlayLog alloc] initWithPath:[support stringByAppendingPathComponent:@"Vitrine/Listening.tsv"]];
+        // Read once for the stats page, the whole history (an imported export can be years of plays) would stay
+        // in memory for the rest of the launch. In the background, or when iOS runs low, it goes; the page reads
+        // the file again when it next asks. Both are posted on main, where the log is used.
+        for (NSNotificationName name in @[UIApplicationDidEnterBackgroundNotification, UIApplicationDidReceiveMemoryWarningNotification]) {
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+                dispatch_async(dispatch_get_main_queue(), ^{ [log forget]; });
+            }];
+        }
+    }
+    return log;
+}
+
+SGPlayLog *SGListeningChosenLog(void) {
+    static SGPlayLog *log;
+    if (!log) {
+        NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+        log = [[SGPlayLog alloc] initWithPath:[support stringByAppendingPathComponent:@"Vitrine/Chosen.tsv"]];
     }
     return log;
 }
@@ -27,7 +44,7 @@ static NSString *stringIn(id value) {
 
 @implementation SGPlayRecorder {
     SGPlay *_play;
-    double _duration, _listened;
+    double _duration, _listened, _speed;
     CFAbsoluteTime _since;   // when it started playing, 0 while it is not
 }
 
@@ -46,19 +63,46 @@ static BOOL isMusic(NSString *uri) {
     if (_duration <= 0) _duration = state.duration;
 }
 
+// The play ends when its sound last stopped, not when the next track takes over, which after a pause can be days
+// later, and would put it in the wrong week and past the 90 s by which an import knows it.
+- (void)count:(CFAbsoluteTime)now {
+    if (_since) {
+        double elapsed = now - _since, heard = SGPlayHeard(elapsed, _duration, _speed);
+        _listened += heard;
+        _play.end = (int64_t)time(NULL) - (int64_t)(elapsed - heard);
+    }
+    _since = 0;
+}
+
 - (void)finish {
     if (_play && _play.title.length && _play.artist.length && SGPlayCounts(_listened, _duration) && SGEnabled(SGKeyListeningStats)) {
-        _play.end = (int64_t)time(NULL);
         _play.ms = (int64_t)(_listened * 1000);
         [SGListeningLog() record:_play];
     }
     _play = nil;
 }
 
-- (void)playerStateDidChange:(SPTPlayerState *)state {
+- (void)start:(SPTPlayerState *)state at:(CFAbsoluteTime)now {
+    _since = now;
+    _speed = state.playbackSpeed;
+}
+
+// A seek back or a repeat starts a new stretch, so the cap on one does not cut a song heard more than once through.
+- (void)playerStateDidReport:(SPTPlayerState *)state {
+    if (!_since || ![SGURIString(state.track.URI) isEqualToString:_play.uri]) return;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (_since) _listened += now - _since;
-    _since = 0;
+    [self count:now];
+    [self start:state at:now];
+}
+
+- (void)playerStateDidChange:(SPTPlayerState *)state {
+    if (!SGEnabled(SGKeyListeningStats)) {
+        _play = nil;
+        _since = 0;
+        return;
+    }
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    [self count:now];
     NSString *uri = SGURIString(state.track.URI);
     if (![uri isEqualToString:_play.uri]) {
         [self finish];
@@ -71,13 +115,14 @@ static BOOL isMusic(NSString *uri) {
     if (!_play) return;
     [self fill:state];
     BOOL loading = [state respondsToSelector:@selector(isLoading)] && state.isLoading;
-    if (state.isPlaying && !state.isPaused && !loading) _since = now;
+    if (state.isPlaying && !state.isPaused && !loading) [self start:state at:now];
 }
 
 - (void)terminate {
-    if (_since) _listened += CFAbsoluteTimeGetCurrent() - _since;
-    _since = 0;
+    [self count:CFAbsoluteTimeGetCurrent()];
     [self finish];
+    // The process exits when this returns, before a queued write would run.
+    [SGListeningLog() flush];
 }
 
 @end

@@ -4,6 +4,7 @@
 //     ./build.sh && build/listening-stats
 #import <Foundation/Foundation.h>
 #import "Shared/ListeningStats/SGPlayLog.h"
+#import "Shared/ListeningStats/SGStats.h"
 
 static int failures = 0;
 #define CHECK(cond, ...) do { if (cond) printf("ok    "); else { printf("FAIL  "); failures++; } printf(__VA_ARGS__); printf("\n"); } while (0)
@@ -51,6 +52,152 @@ static void zip(NSString *dir, NSString *out, NSArray<NSString *> *names, BOOL s
 
 static double since(NSDate *start) {
     return -start.timeIntervalSinceNow * 1000;
+}
+
+// The log's plays, waited for as the tweak never does.
+static NSArray<SGPlay *> *playsOf(SGPlayLog *log) {
+    __block NSArray<SGPlay *> *all;
+    [log withPlays:^(NSArray<SGPlay *> *plays) { all = [plays copy]; }];
+    [log flush];
+    return all;
+}
+
+// Runs the main queue until `done`, `meanwhile` between its turns.
+static void waitFor(BOOL *done, void (^meanwhile)(void)) {
+    while (!*done) {
+        if (meanwhile) meanwhile();
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, true);
+    }
+}
+
+static NSUInteger mergedFiles(SGPlayLog *log, NSArray<NSArray<SGPlay *> *> *files) {
+    __block NSUInteger count = 0;
+    __block BOOL done = NO;
+    [log merge:files then:^(NSUInteger added) { count = added; done = YES; }];
+    waitFor(&done, nil);
+    return count;
+}
+
+static NSUInteger merged(SGPlayLog *log, NSArray<SGPlay *> *plays) {
+    return mergedFiles(log, @[plays]);
+}
+
+// Song R by Artist R, 40 s a time: each row's end in seconds, in one of Spotify's files.
+static NSArray<SGPlay *> *quick(BOOL extended, NSArray<NSNumber *> *ends) {
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSNumber *end in ends) [rows addObject:extended ? extendedRow(end.longLongValue, 40000, @"Song R", @"Artist R", @"Album R")
+                                                         : basicRow(end.longLongValue, 40000, @"Song R", @"Artist R")];
+    return SGPlaysFromExport(json(rows));
+}
+
+// The same song as the recorder writes it down: a second or so off in what was heard.
+static SGPlay *heard(int64_t end) {
+    SGPlay *p = play(end, 41300, @"Song R", @"Artist R", @"Album R");
+    p.uri = @"spotify:track:Song R";
+    return p;
+}
+
+static SGPlayLog *freshLog(NSString *dir) {
+    static int number;
+    return [[SGPlayLog alloc] initWithPath:[dir stringByAppendingPathComponent:[NSString stringWithFormat:@"quick-%d.tsv", number++]]];
+}
+
+// Whether the log, both as it is kept and as its file reads back, has `count` plays and each of `recorded` once.
+static BOOL hasOnce(SGPlayLog *log, NSString *path, NSUInteger count, NSArray<SGPlay *> *recorded) {
+    for (NSArray<SGPlay *> *plays in @[playsOf(log), playsOf([[SGPlayLog alloc] initWithPath:path])]) {
+        NSCountedSet *titles = [NSCountedSet set];
+        for (SGPlay *p in plays) [titles addObject:p.title];
+        if (plays.count != count) { printf("      %lu plays, not %lu\n", (unsigned long)plays.count, (unsigned long)count); return NO; }
+        for (SGPlay *p in recorded) if ([titles countForObject:p.title] != 1) return NO;
+    }
+    return YES;
+}
+
+static NSString *row(NSArray<NSNumber *> *numbers) { return [numbers componentsJoinedByString:@" "]; }
+
+static SGStatEntry *named(NSArray<SGStatEntry *> *entries, NSString *name) {
+    for (SGStatEntry *entry in entries) if ([entry.name isEqualToString:name]) return entry;
+    return nil;
+}
+
+// The places on the days before now. Whatever day a list is of, its places have to be the ones the page showed that day,
+// so each of them is asked again of the plays there were by then.
+static void checkPlaces(int64_t now, int64_t day) {
+    NSMutableArray<SGPlay *> *plays = [NSMutableArray array];
+    void (^heard)(NSString *, double, int) = ^(NSString *title, double ago, int times) {
+        for (int i = 0; i < times; i++) [plays addObject:play(now - (int64_t)(ago * day) - i * 300, 200000 + ago, title, [title stringByAppendingString:@"'s"], @"Album")];
+    };
+    // Steady leads until Riser passes it; Faller was on top a week ago; Newcomer had no plays then.
+    heard(@"Old", 100, 1);
+    heard(@"Faller", 10.5, 9);
+    for (int d = 0; d < 14; d++) heard(@"Steady", d + 0.5, 1);
+    heard(@"Riser", 8.5, 2); heard(@"Riser", 2.5, 8);
+    heard(@"Newcomer", 1.5, 3);
+    SGStats *week = SGStatsOver(plays, 7, now, 25);
+    CHECK(week.days.count == 8 && week.days[0].longLongValue == now - 7 * day && week.days.lastObject.longLongValue == now, "places: a week has its 8 days: %lu", (unsigned long)week.days.count);
+    CHECK([row(named(week.tracks, @"Riser").places) isEqualToString:@"3 3 3 3 2 1 1 1"], "places: a song on the way up: %s", row(named(week.tracks, @"Riser").places).UTF8String);
+    CHECK([row(named(week.tracks, @"Newcomer").places) isEqualToString:@"0 0 0 0 0 0 3 3"], "places: a song new this week has none before its first play: %s", row(named(week.tracks, @"Newcomer").places).UTF8String);
+    CHECK([row(named(week.tracks, @"Steady").playsThen) isEqualToString:@"7 7 7 7 7 7 7 7"], "places: with the plays of each day's list: %s", row(named(week.tracks, @"Steady").playsThen).UTF8String);
+    CHECK(!named(week.tracks, @"Faller"), "places: a song not played this week is not in this week's list");
+
+    // Two years of plays, unordered as an import leaves them, against the page as it was on each of the days.
+    [plays removeAllObjects];
+    srand(7);
+    for (int i = 0; i < 6000; i++) {
+        double ago = (rand() % 730000) / 1000.0;
+        NSString *title = [NSString stringWithFormat:@"T%d", (int)(pow(rand() / (double)RAND_MAX, 2) * 60 + ago / 40)];
+        [plays addObject:play(now - (int64_t)(ago * day), 60000 + rand() % 200000, title, [@"A" stringByAppendingString:[title substringToIndex:2]], [@"L" stringByAppendingString:title])];
+    }
+    NSUInteger wrong = 0, asked = 0;
+    for (NSNumber *length in @[@7, @30, @365, @0]) {
+        SGStats *stats = SGStatsOver(plays, length.longLongValue, now, 10);
+        for (NSUInteger d = 0; d < stats.days.count; d++) {
+            int64_t then = stats.days[d].longLongValue;
+            NSArray<SGPlay *> *known = [plays filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(SGPlay *p, id b) { return p.end <= then; }]];
+            SGStats *shown = SGStatsOver(known, length.longLongValue, then, 1000);
+            for (NSArray *pair in @[@[stats.tracks, shown.tracks], @[stats.artists, shown.artists], @[stats.albums, shown.albums]]) {
+                for (SGStatEntry *entry in pair[0]) {
+                    SGStatEntry *was = named(pair[1], entry.name);
+                    asked++;
+                    NSUInteger place = was ? [pair[1] indexOfObject:was] + 1 : 0;
+                    if (entry.places.count != stats.days.count || entry.places[d].unsignedIntegerValue != place || entry.playsThen[d].unsignedIntegerValue != was.plays) wrong++;
+                }
+            }
+        }
+        [stats.tracks enumerateObjectsUsingBlock:^(SGStatEntry *entry, NSUInteger i, BOOL *stop) {
+            CHECK(entry.places.lastObject.unsignedIntegerValue == i + 1 && entry.playsThen.lastObject.unsignedIntegerValue == entry.plays, "places: over %s days, today's place is the one in the list (%lu)", length.stringValue.UTF8String, (unsigned long)i + 1);
+        }];
+    }
+    CHECK(asked > 900 && !wrong, "places: each is what the page showed on its day: %lu asked, %lu wrong", (unsigned long)asked, (unsigned long)wrong);
+
+    // Too little history says from which day there is some, and on that day there is.
+    for (NSNumber *length in @[@7, @30, @365, @0]) {
+        int64_t begun = now - 5 * day, n = length.longLongValue;
+        [plays removeAllObjects];
+        for (int d = 0; d < 400; d++) [plays addObject:play(begun + d * day / 2, 60000, @"Daily", @"D", @"")];
+        NSArray<SGPlay *> *(^by)(int64_t) = ^(int64_t then) {
+            return [plays filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(SGPlay *p, id b) { return p.end <= then; }]];
+        };
+        SGStats *early = SGStatsOver(by(now), n, now, 5);
+        SGStats *eve = SGStatsOver(by(early.daysFrom - 3600), n, early.daysFrom - 3600, 5), *then = SGStatsOver(by(early.daysFrom), n, early.daysFrom, 5);
+        CHECK(!early.days && early.daysFrom > now && !eve.days && then.days.count >= 3, "places: over %s days, 5 days of history wait %lld more, and then there are %lu days",
+              length.stringValue.UTF8String, (early.daysFrom - now) / day, (unsigned long)then.days.count);
+        CHECK(early.tracks.firstObject.plays > 0 && !early.tracks.firstObject.places.count, "places: the list is there meanwhile, without places");
+    }
+    SGStats *none = SGStatsOver(@[], 7, now, 5);
+    CHECK(!none.days && !none.daysFrom && !none.tracks.count, "places: no plays, no days");
+
+    // Back after a year without music: the days before the first new play are not compared with.
+    [plays removeAllObjects];
+    heard(@"Long ago", 400, 20);
+    heard(@"Back", 4.5, 3); heard(@"Back", 0.5, 3);
+    SGStats *back = SGStatsOver(plays, 7, now, 5);
+    CHECK(back.days.count == 5 && ![back.tracks[0].places containsObject:@0], "places: after a year away they start with the first new play: %lu days", (unsigned long)back.days.count);
+
+    // A clock that was ahead left a play after now: it is in the list, so it is in today's place too.
+    [plays addObject:play(now + day, 60000, @"Ahead", @"Clock", @"")];
+    back = SGStatsOver(plays, 7, now, 5);
+    CHECK([named(back.tracks, @"Ahead").places.lastObject isEqual:@2], "places: a play dated after now counts today");
 }
 
 int main(void) {
@@ -123,25 +270,138 @@ int main(void) {
         SGPlay *recorded = play(now - 3 * day + 630, 61000, @"Song B", @"Artist 2", @"Album Y");
         recorded.uri = @"spotify:track:b";
         [log record:recorded];
-        NSUInteger added = [log merge:ext];
+        NSUInteger added = merged(log, ext);
         CHECK(added == 5, "merge extended: 5 added, the recorded Song B already there: %lu", (unsigned long)added);
-        added = [log merge:bas];
+        added = merged(log, bas);
         CHECK(added == 1, "merge basic: only Song F is new: %lu", (unsigned long)added);
-        added = [log merge:ext] + [log merge:bas];
+        added = merged(log, ext) + merged(log, bas);
         CHECK(added == 0, "importing the same files again adds nothing: %lu", (unsigned long)added);
-        CHECK([log merge:@[play(now, 40000, @"Tab\there", @"New\nline", @"")]] == 1, "a title with a tab and an artist with a newline merge");
+        CHECK(merged(log, @[play(now, 40000, @"Tab\there", @"New\nline", @"")]) == 1, "a title with a tab and an artist with a newline merge");
 
+        [log flush];   // another log writes on a queue of its own
         SGPlayLog *reread = [[SGPlayLog alloc] initWithPath:logPath];
-        CHECK(reread.plays.count == 8, "the log reads back 8 plays: %lu", (unsigned long)reread.plays.count);
-        SGPlay *last = reread.plays.lastObject;
+        NSArray<SGPlay *> *plays = playsOf(reread);
+        CHECK(plays.count == 8, "the log reads back 8 plays: %lu", (unsigned long)plays.count);
+        SGPlay *last = plays.lastObject;
         CHECK([last.title isEqualToString:@"Tab here"] && [last.artist isEqualToString:@"New line"], "tab and newline become spaces");
-        CHECK([reread.plays.firstObject.uri isEqualToString:@"spotify:track:b"] && reread.plays.firstObject.ms == 61000, "the recorded play round-trips");
+        CHECK([plays.firstObject.uri isEqualToString:@"spotify:track:b"] && plays.firstObject.ms == 61000, "the recorded play round-trips");
+
+        // The log exported as an extended streaming history and read back: the same plays, field for field, and
+        // merged into the log they came from, nothing new.
+        NSData *exported = SGExtendedHistoryJSON(plays);
+        NSArray<SGPlay *> *back = SGPlaysFromExport(exported);
+        NSArray<SGPlay *> *byEnd = [plays sortedArrayUsingComparator:^NSComparisonResult(SGPlay *a, SGPlay *b) {
+            return a.end < b.end ? NSOrderedAscending : a.end > b.end ? NSOrderedDescending : NSOrderedSame;
+        }];
+        BOOL same = back.count == byEnd.count;
+        for (NSUInteger i = 0; same && i < back.count; i++) {
+            SGPlay *a = byEnd[i], *b = back[i];
+            same = a.end == b.end && a.ms == b.ms && [a.title isEqualToString:b.title] && [a.artist isEqualToString:b.artist]
+                && [a.album isEqualToString:b.album] && [a.uri isEqualToString:b.uri];
+        }
+        CHECK(same, "export: %lu plays read back as they were, oldest first: %lu", (unsigned long)byEnd.count, (unsigned long)back.count);
+        NSArray *rows = [NSJSONSerialization JSONObjectWithData:exported options:0 error:nil];
+        NSUInteger plain = [byEnd indexOfObjectPassingTest:^BOOL(SGPlay *p, NSUInteger i, BOOL *stop) { return !p.uri.length; }];
+        CHECK(rows.count == byEnd.count && [rows.firstObject[@"ts"] isEqual:stamp(byEnd.firstObject.end, YES)] && plain != NSNotFound
+              && rows[plain][@"spotify_track_uri"] == NSNull.null && rows[plain][@"master_metadata_album_album_name"] == NSNull.null,
+              "export: ts as the extended export writes it, a basic play's missing URI and album as null");
+        CHECK(merged(reread, back) == 0, "export: imported again into its own log, it adds nothing");
+        NSArray<SGPlay *> *brief = SGPlaysFromExport(SGExtendedHistoryJSON(@[play(now - 2 * day, 26000, @"Short song", @"Artist 5", @"")]));
+        CHECK(brief.count == 1 && brief.firstObject.ms == 26000, "export: a counted play under 30 s is read back");
+        CHECK(SGExtendedHistoryJSON(@[]).length == 2 && SGPlaysFromExport(SGExtendedHistoryJSON(@[])).count == 0, "export: an empty log is an empty file");
+
+        // A 40 s song heard again and again: each play is one, whichever files say so and however often they are read.
+        int64_t t = now - 5 * day + 7;
+        NSArray *four = @[@(t), @(t + 41), @(t + 83), @(t + 125)];
+        SGPlayLog *q = freshLog(dir);
+        CHECK(merged(q, quick(YES, four)) == 4, "quick repeats: all 4 of an extended file are kept");
+        CHECK(merged(q, quick(YES, four)) == 0 && merged(q, quick(NO, four)) == 0, "quick repeats: that file again, and the basic one of the same plays, add nothing");
+        q = freshLog(dir);
+        CHECK(merged(q, quick(NO, four)) == 4 && merged(q, quick(NO, four)) == 0, "quick repeats: all 4 of a basic file are kept, two of them in one minute, and none again");
+        CHECK(merged(q, quick(YES, four)) == 0, "quick repeats: the extended file of the same plays adds nothing to the basic one's");
+        q = freshLog(dir);
+        CHECK(mergedFiles(q, @[quick(YES, four), quick(NO, four)]) == 4, "quick repeats: both shapes picked at once are 4 plays");
+
+        // The recorder's own, 3 s late and one of them 60 s early (paused, then skipped), and the first not recorded.
+        for (NSNumber *extendedShape in @[@YES, @NO]) {
+            const char *shape = extendedShape.boolValue ? "extended" : "basic";
+            q = freshLog(dir);
+            for (NSNumber *end in @[@(t + 44), @(t + 86), @(t + 65 + 63)]) [q record:heard(end.longLongValue)];
+            CHECK(merged(q, quick(extendedShape.boolValue, four)) == 1, "quick repeats: 3 recorded and 4 in the %s file make 4", shape);
+            CHECK(merged(q, quick(extendedShape.boolValue, four)) == 0, "quick repeats: and the %s file again adds nothing", shape);
+            CHECK(merged(q, quick(!extendedShape.boolValue, four)) == 0, "quick repeats: nor does the other shape after the %s one", shape);
+        }
+        // Each recorded play 25 s before Spotify's end of it: nearer to the play before than to its own.
+        q = freshLog(dir);
+        for (NSNumber *end in four) [q record:heard(end.longLongValue - 25)];
+        CHECK(merged(q, quick(YES, four)) == 0 && merged(q, quick(NO, four)) == 0, "quick repeats: recorded 25 s off, all 4 are still known");
+
+        // Two exports that overlap, at once and one after the other; and a song played across the end of one file.
+        NSArray *early = @[four[0], four[1], four[2]], *late = @[four[1], four[2], four[3]];
+        for (NSNumber *extendedShape in @[@YES, @NO]) {
+            const char *shape = extendedShape.boolValue ? "extended" : "basic";
+            NSArray *a = quick(extendedShape.boolValue, early), *b = quick(extendedShape.boolValue, late);
+            CHECK(mergedFiles(freshLog(dir), @[a, b]) == 4, "overlap: two %s exports picked at once are 4 plays", shape);
+            q = freshLog(dir);
+            CHECK(merged(q, a) == 3 && merged(q, b) == 1 && merged(q, a) == 0, "overlap: and one after the other (%s)", shape);
+            q = freshLog(dir);
+            [q record:heard(t + 1)];
+            CHECK(mergedFiles(q, @[quick(extendedShape.boolValue, @[four[0]]), quick(extendedShape.boolValue, @[four[2]])]) == 1,
+                  "overlap: a repeat in the next %s file is not taken for the recorded play before it", shape);
+        }
+        // The mod's own export, of a log with all three sources in it, into another log that has Spotify's.
+        q = freshLog(dir);
+        [q record:heard(t + 1)];
+        merged(q, quick(YES, @[four[1]]));
+        merged(q, quick(NO, four));
+        NSArray<SGPlay *> *own = SGPlaysFromExport(SGExtendedHistoryJSON(playsOf(q)));
+        CHECK(own.count == 4 && merged(q, own) == 0, "own export: 4 plays of three sources, and none new to their log: %lu", (unsigned long)own.count);
+        q = freshLog(dir);
+        CHECK(mergedFiles(q, @[quick(YES, four), own]) == 4 && merged(q, own) == 0, "own export: picked with Spotify's, the plays of both are 4");
+
+        // A row written twice in one file is one play.
+        CHECK(merged(freshLog(dir), quick(YES, @[four[0], four[0]])) == 1, "an extended row written twice is one play");
+        // The recorder names the track's artist, Spotify's export the album's; the URI says they are one song.
+        q = freshLog(dir);
+        SGPlay *guest = heard(t);
+        guest.artist = @"Artist R, Guest";
+        [q record:guest];
+        CHECK(merged(q, quick(YES, @[@(t + 2)])) == 0 && merged(q, quick(NO, @[@(t + 2)])) == 0, "a song whose artist is named another way is the same, in either shape");
+        // Another song of that title, heard just after, which the recorder missed.
+        NSMutableDictionary *namesake = [extendedRow(t + 45, 40000, guest.title, @"Someone Else", @"Other") mutableCopy];
+        namesake[@"spotify_track_uri"] = @"spotify:track:namesake";
+        CHECK(merged(q, SGPlaysFromExport([NSJSONSerialization dataWithJSONObject:@[namesake] options:0 error:nil])) == 1, "another artist's song of the same title is another play");
+        // The same in the basic export, which has no URI to tell them by; a compilation's artist there is still the same play.
+        q = freshLog(dir);
+        [q record:heard(t)];
+        CHECK(merged(q, SGPlaysFromExport(json(@[basicRow(t + 45, 90000, guest.title, @"Someone Else")]))) == 1, "nor does a basic export's namesake go for it");
+        CHECK(merged(q, SGPlaysFromExport(json(@[basicRow(t + 2, 40000, guest.title, @"Various Artists")]))) == 0, "a compilation's artist in a basic export is the same play");
+        q = freshLog(dir);
+        SGPlay *renamed = heard(t);
+        renamed.title = @"Song R - Live";
+        [q record:renamed];
+        CHECK(mergedFiles(q, @[quick(YES, @[@(t + 2)]), quick(NO, @[@(t + 2)])]) == 0, "and one whose title is, by its URI");
+        // Files of one export picked one at a time, the log closed in between: a repeat across their border is a play of its own.
+        NSString *border = [dir stringByAppendingPathComponent:@"border.tsv"];
+        for (NSNumber *extendedShape in @[@YES, @NO]) {
+            [NSFileManager.defaultManager removeItemAtPath:border error:nil];
+            NSUInteger all = 0;
+            for (NSNumber *end in @[four[0], four[2]]) {
+                SGPlayLog *opened = [[SGPlayLog alloc] initWithPath:border];
+                all += merged(opened, quick(extendedShape.boolValue, @[end]));
+                [opened flush];
+            }
+            CHECK(all == 2, "overlap: a repeat across the border of two %s files picked one at a time is kept", extendedShape.boolValue ? "extended" : "basic");
+        }
+        // A song recorded once and heard 100 s later again.
+        q = freshLog(dir);
+        [q record:heard(t)];
+        CHECK(merged(q, quick(YES, @[@(t + 100)])) == 1, "a play past the 90 s is another one");
 
         // Periods from the fixed now. Week: Song A x2, Song B, Song F, Tab here. Month adds Song C, year
         // Song D, all time the old Song A.
-        NSArray *plays = reread.plays;
-        SGStats *week = SGStatsSince(plays, now - 7 * day, 10), *month = SGStatsSince(plays, now - 30 * day, 10);
-        SGStats *year = SGStatsSince(plays, now - 365 * day, 10), *all = SGStatsSince(plays, 0, 10);
+        SGStats *week = SGStatsOver(plays, 7, now, 10), *month = SGStatsOver(plays, 30, now, 10);
+        SGStats *year = SGStatsOver(plays, 365, now, 10), *all = SGStatsOver(plays, 0, now, 10);
         CHECK(week.plays == 5 && month.plays == 6 && year.plays == 7 && all.plays == 8, "plays per period 5/6/7/8: %lu/%lu/%lu/%lu",
               (unsigned long)week.plays, (unsigned long)month.plays, (unsigned long)year.plays, (unsigned long)all.plays);
         CHECK(week.ms == 200000 + 180000 + 61000 + 100000 + 40000, "week: listening time adds up: %lld", week.ms);
@@ -151,7 +411,9 @@ int main(void) {
         CHECK(all.tracks.firstObject.plays == 3 && [all.tracks.firstObject.name isEqualToString:@"Song A"], "all time: Song A x3");
         CHECK([all.artists.firstObject.name isEqualToString:@"Artist 1"] && all.artists.firstObject.plays == 4, "all time: Artist 1 x4");
         CHECK(all.albums.count == 4 && [all.albums.firstObject.name isEqualToString:@"Album X"], "all time: 4 albums (basic plays have none), Album X first");
-        CHECK(SGStatsSince(plays, 0, 2).tracks.count == 2, "a top list is capped");
+        CHECK(SGStatsOver(plays, 0, now, 2).tracks.count == 2, "a top list is capped");
+
+        checkPlaces(now, day);
 
         CHECK(SGPlayCounts(30, 300) && !SGPlayCounts(29, 300) && SGPlayCounts(20, 40) && !SGPlayCounts(19, 40) && !SGPlayCounts(10, 0),
               "a play counts past 30 s or half the track");
@@ -159,7 +421,7 @@ int main(void) {
         // An export's size: 100k extended rows.
         NSMutableArray *big = [NSMutableArray arrayWithCapacity:100000];
         for (int i = 0; i < 100000; i++) {
-            [big addObject:extendedRow(now - i * 200, 120000, [NSString stringWithFormat:@"Track %d", i % 3000],
+            [big addObject:extendedRow(now - i * 200, 120000 + i % 90001, [NSString stringWithFormat:@"Track %d", i % 3000],
                                        [NSString stringWithFormat:@"Artist %d", i % 400], [NSString stringWithFormat:@"Album %d", i % 900])];
         }
         NSData *bigData = json(big);
@@ -169,21 +431,91 @@ int main(void) {
         double parse = since(start);
         SGPlayLog *bigLog = [[SGPlayLog alloc] initWithPath:bigPath];
         start = [NSDate date];
-        NSUInteger bigAdded = [bigLog merge:bigPlays];
+        NSUInteger bigAdded = merged(bigLog, bigPlays);
         double merge = since(start);
         start = [NSDate date];
-        NSUInteger again = [bigLog merge:bigPlays];
+        NSUInteger again = merged(bigLog, bigPlays);
         double remerge = since(start);
         start = [NSDate date];
         SGPlayLog *bigReread = [[SGPlayLog alloc] initWithPath:bigPath];
-        NSUInteger readBack = bigReread.plays.count;
+        NSArray<SGPlay *> *bigRead = playsOf(bigReread);
+        NSUInteger readBack = bigRead.count;
         double load = since(start);
         start = [NSDate date];
-        SGStatsSince(bigReread.plays, 0, 10);
+        SGStatsOver(bigRead, 0, now, 25);
         double stats = since(start);
         CHECK(bigAdded == 100000 && again == 0 && readBack == 100000, "100k rows: all added, none twice, all read back");
         printf("      100k rows (%.1f MB JSON): parse %.0f ms, merge %.0f ms, merge again %.0f ms, load %.0f ms, add up %.0f ms\n",
                bigData.length / 1e6, parse, merge, remerge, load, stats);
+
+        // A song can end while the log is read or an import merged, so plays are recorded all through each.
+        __block int number = 0;
+        NSMutableArray<SGPlay *> *recording = [NSMutableArray array];
+        __block double held = 0;
+        void (^songEnds)(SGPlayLog *) = ^(SGPlayLog *to) {
+            SGPlay *p = play(now + number * 200, 40000, [NSString stringWithFormat:@"Recorded %d", number], @"Recorder", @"");
+            number++;
+            [recording addObject:p];
+            NSDate *at = [NSDate date];
+            [to record:p];
+            held = MAX(held, since(at));
+        };
+        SGPlayLog *busy = [[SGPlayLog alloc] initWithPath:bigPath];
+        __block BOOL done = NO;
+        start = [NSDate date];
+        [busy withPlays:^(NSArray<SGPlay *> *all) { dispatch_async(dispatch_get_main_queue(), ^{ done = YES; }); }];
+        held = MAX(held, since(start));
+        waitFor(&done, ^{ songEnds(busy); });
+        NSUInteger during = recording.count;
+        CHECK(during > 1 && hasOnce(busy, bigPath, 100000 + during, recording), "a play recorded while the log is read is kept once: %lu of them", (unsigned long)during);
+
+        done = NO;
+        [busy forget];
+        [busy read:^(NSArray<SGPlay *> *all) { done = YES; }];
+        waitFor(&done, ^{ songEnds(busy); });
+        CHECK(recording.count > during + 1 && hasOnce(busy, bigPath, 100000 + recording.count, recording), "and while it is read without being kept");
+
+        // The same export 100 s out, past the 90 s of one play, so that all of it is new, into a log not read yet.
+        NSMutableArray<SGPlay *> *later = [NSMutableArray arrayWithCapacity:bigPlays.count];
+        for (SGPlay *p in bigPlays) [later addObject:play(p.end + 100, p.ms, p.title, p.artist, p.album)];
+        [busy forget];
+        during = recording.count;
+        done = NO;
+        __block NSUInteger mergedIn = 0;
+        start = [NSDate date];
+        [busy merge:@[later] then:^(NSUInteger count) { mergedIn = count; done = YES; }];
+        held = MAX(held, since(start));
+        waitFor(&done, ^{ songEnds(busy); });
+        CHECK(mergedIn == 100000 && recording.count > during + 1 && hasOnce(busy, bigPath, 200000 + recording.count, recording),
+              "a play recorded while an import is merged is kept once: %lu of them", (unsigned long)(recording.count - during));
+
+        [busy forget];
+        [busy withPlays:^(NSArray<SGPlay *> *all) {}];
+        [busy erase];
+        [recording removeAllObjects];
+        songEnds(busy);
+        CHECK(hasOnce(busy, bigPath, 1, recording), "a log erased while it is read keeps only what came after");
+        printf("      the longest a read, a merge or a record held the thread that asked: %.1f ms\n", held);
+
+        // Two reports of the player hours apart, with Spotify suspended between them, are at most the track once through.
+        CHECK(SGPlayHeard(7200, 200, 1) == 200 && SGPlayHeard(7200, 200, 0.5) == 400, "hours between two reports count as one time through the track");
+        CHECK(SGPlayHeard(150, 200, 1) == 150 && SGPlayHeard(90, 0, 1) == 90 && SGPlayHeard(7200, 200, 0) == 200, "shorter ones as they are, and a track of unknown length");
+
+        // An append cut inside a letter (the first byte of an é), as when the app is killed while it writes.
+        NSString *cutPath = [dir stringByAppendingPathComponent:@"cut.tsv"];
+        SGPlayLog *cutLog = [[SGPlayLog alloc] initWithPath:cutPath];
+        [cutLog record:play(now - 600, 60000, @"Before", @"Artist", @"Album")];
+        [cutLog flush];
+        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:cutPath];
+        [handle seekToEndOfFile];
+        [handle writeData:[@"1790000000\t60000\t\tCaf" dataUsingEncoding:NSUTF8StringEncoding]];
+        [handle writeData:[NSData dataWithBytes:"\xc3" length:1]];
+        [handle closeFile];
+        [cutLog record:play(now, 60000, @"After", @"Artist", @"Album")];
+        [cutLog flush];
+        NSArray<SGPlay *> *left = playsOf([[SGPlayLog alloc] initWithPath:cutPath]);
+        CHECK(left.count == 2 && [left[0].title isEqualToString:@"Before"] && [left[1].title isEqualToString:@"After"],
+              "a line cut inside a letter is left out, and the plays before and after it stay: %lu", (unsigned long)left.count);
 
         printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
         return failures ? 1 : 0;
